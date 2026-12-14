@@ -18,7 +18,11 @@ and download a backup now and then (Setup → Download backup). Uninstalling doe
 
 ## One-time: build machine setup (the PC that builds the installer)
 
-1. Install **Python 3.10+** from python.org (tick *Add Python to PATH*).
+1. **Python 3.10+** is needed only to build, not to run the tracker. To see whether it is already there, open
+   Command Prompt and run `py -0p`: it lists every installed Python with its path. If nothing is listed, install it from
+   python.org with *Add python.exe to PATH* ticked. `build_exe.bat` finds it by itself (py launcher, PATH,
+   `C:\Program Files\Python3*`); to use a particular one: `build_exe.bat "C:\Program Files\Python312\python.exe"`.
+   It also clears `PYTHONHOME`/`PYTHONPATH` for the build, which ZKBioTime sets system-wide and which crashes Python.
 2. Install **Inno Setup 6** from https://jrsoftware.org/isinfo.php
 3. Install **Git**, then: `git clone https://github.com/ahaarij/Invoice-tracker.git`
 
