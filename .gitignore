@@ -1,0 +1,27 @@
+# ---- Client data: never commit (this repository is public) ----
+app/data/
+app/demo/
+plan/
+templates/
+test data/
+*.xlsx
+*.xls
+*.csv
+*.pdf
+*backup*.json
+tally-connector/config.json
+tally-connector/post_log.jsonl
+tally-connector/*.log
+
+# ---- Build output ----
+.venv/
+build/
+dist/
+installer_output/
+__pycache__/
+*.pyc
+
+# ---- OS / Office clutter ----
+.DS_Store
+~$*
+Thumbs.db
