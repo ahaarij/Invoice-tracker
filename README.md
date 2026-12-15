@@ -3,10 +3,13 @@
 ## Tally
 See `tally-connector/README.md` to connect the tracker to Tally for posting.
 
-## Install on a Windows PC
-See **docs/deploy-windows.md**: `build_exe.bat`, then `build_installer.bat`, then run the installer.
+## Hosted for the team (Windows server + Cloudflare Tunnel)
+See **docs/deploy-server.md**. Everyone signs in at the tunnel address; the data is shared and saved on the server.
 
-## Start (Mac, from this folder)
+## Run locally
+`./run.sh` (Mac) or `run.bat` (Windows) runs the same server at http://localhost:8765 with sign-in.
+
+## Single-PC mode (no server)
 Double-click **Start Tracker.command**. It opens the app at http://127.0.0.1:8765 in your browser.
 Your data is saved in that browser on this Mac and never leaves it. Use the same browser each time,
 and download a backup now and then (Setup → Backup).

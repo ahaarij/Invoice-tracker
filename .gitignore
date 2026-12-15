@@ -1,8 +1,8 @@
 # ---- Client data: never commit (this repository is public) ----
 app/data/
 app/demo/
-plan/
-templates/
+/plan/
+/templates/
 test data/
 *.xlsx
 *.xls
@@ -12,6 +12,10 @@ test data/
 tally-connector/config.json
 tally-connector/post_log.jsonl
 tally-connector/*.log
+
+# ---- Server data and secrets (database, keys, logs, backups) ----
+/data/
+.env
 
 # ---- Build output ----
 .venv/

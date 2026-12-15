@@ -1,2 +1,0 @@
-# The tracker itself uses only the Python standard library. This is just for building the .exe.
-pyinstaller==6.11.1

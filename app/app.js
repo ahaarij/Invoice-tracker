@@ -13,7 +13,102 @@
   };
   let state = C.emptyState();
   let saveTimer = null;
-  const save = () => { clearTimeout(saveTimer); saveTimer = setTimeout(() => DB.set('state', state).catch((e) => toast('Could not save: ' + e.message)), 250); };
+  // ================================================================ shared data on the server (tunnelled app)
+  // Each top-level part of the state is saved separately with a version, so two people editing different
+  // parts never clash, and a save made on an out-of-date copy is refused instead of overwriting the newer one.
+  const Store = {
+    mode: 'local', csrf: '', user: '', admin: false, versions: {}, saved: {}, busy: false, again: false, retry: null,
+    async detect() {
+      try {
+        const r = await fetch('/api/me', { cache: 'no-store', credentials: 'same-origin' });
+        if (r.status === 401) { location.href = '/login?next=/'; return 'redirect'; }
+        const j = r.ok ? await r.json() : null;
+        if (j && j.app === 'einvoicing-tracker') Object.assign(this, { mode: 'server', csrf: j.csrf, user: j.user, admin: j.admin, version: j.version });
+      } catch (e) { /* no server: local mode */ }
+      return this.mode;
+    },
+    okKey: (k) => /^[A-Za-z][A-Za-z0-9_]{0,40}$/.test(k),
+    async fetchKeys(keys) {
+      const r = await fetch('/api/state' + (keys ? '?keys=' + keys.join(',') : ''), { cache: 'no-store', credentials: 'same-origin' });
+      if (r.status === 401) { location.href = '/login?next=/'; throw new Error('signed out'); }
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return (await r.json()).keys;
+    },
+    apply(keys) {
+      Object.entries(keys).forEach(([k, x]) => { state[k] = x.value; this.saved[k] = JSON.stringify(x.value); this.versions[k] = x.version; });
+    },
+    async load() {
+      if (this.mode !== 'server') return DB.get('state');
+      const keys = await this.fetchKeys();
+      const s = {}; Object.entries(keys).forEach(([k, x]) => { s[k] = x.value; this.saved[k] = JSON.stringify(x.value); this.versions[k] = x.version; });
+      return Object.keys(s).length ? s : null;
+    },
+    dirtyKeys() {
+      const out = [];
+      new Set([...Object.keys(state), ...Object.keys(this.saved)]).forEach((k) => {
+        if (!this.okKey(k)) return;
+        const cur = state[k] === undefined ? undefined : JSON.stringify(state[k]);
+        if (cur !== this.saved[k]) out.push([k, cur]);
+      });
+      return out;
+    },
+    async push() {
+      if (this.busy) { this.again = true; return; }
+      const dirty = this.dirtyKeys(); if (!dirty.length) return;
+      const changes = {}; dirty.forEach(([k, cur]) => { changes[k] = { base: this.versions[k] || 0, value: cur === undefined ? null : state[k] }; });
+      this.busy = true; setSaveStatus('Saving…');
+      try {
+        const r = await fetch('/api/state', { method: 'PUT', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': this.csrf }, body: JSON.stringify({ changes }) });
+        if (r.status === 401) { location.href = '/login?next=/'; return; }
+        if (r.status === 409) {
+          const j = await r.json(); const who = [...new Set(Object.values(j.keys).map((x) => x.by))].join(', ') || 'someone';
+          this.apply(j.keys);
+          j.conflicts.filter((k) => !j.keys[k]).forEach((k) => { delete state[k]; delete this.saved[k]; this.versions[k] = 0; });
+          invalidate(); render();
+          toast(`${who} changed the same data a moment ago. Their version is now on screen; please redo your last change.`);
+          setSaveStatus('Saved');
+        } else if (r.ok) {
+          const j = await r.json();
+          dirty.forEach(([k, cur]) => { if (cur === undefined) { delete this.saved[k]; delete this.versions[k]; } else { this.saved[k] = cur; this.versions[k] = j.versions[k]; } });
+          setSaveStatus('Saved');
+        } else throw new Error((await r.json().catch(() => ({}))).error || 'HTTP ' + r.status);
+      } catch (e) {
+        setSaveStatus('Not saved', true); toast('Could not save to the server: ' + e.message + '. Trying again in 10 seconds.');
+        clearTimeout(this.retry); this.retry = setTimeout(() => this.push(), 10000);
+      } finally { this.busy = false; }
+      if (this.again) { this.again = false; this.push(); }
+    },
+    async poll() {
+      if (this.mode !== 'server' || this.busy || document.hidden) return;
+      try {
+        const r = await fetch('/api/state/versions', { cache: 'no-store', credentials: 'same-origin' });
+        if (r.status === 401) { location.href = '/login?next=/'; return; }
+        const v = await r.json(); const dirty = new Set(this.dirtyKeys().map((x) => x[0]));
+        const newer = Object.keys(v).filter((k) => v[k] > (this.versions[k] || 0) && !dirty.has(k));
+        const gone = Object.keys(this.versions).filter((k) => !(k in v) && !dirty.has(k));
+        if (!newer.length && !gone.length) return;
+        const a = document.activeElement; if (a && /INPUT|TEXTAREA|SELECT/.test(a.tagName)) return;   // don't redraw under someone typing
+        if (newer.length) this.apply(await this.fetchKeys(newer));
+        gone.forEach((k) => { delete state[k]; delete this.saved[k]; delete this.versions[k]; });
+        if (window.AllocUI) window.AllocUI.reset();
+        invalidate(); render();
+      } catch (e) { /* offline for a moment: try again next time */ }
+    },
+  };
+  let saveStatus = ['Saved', false];
+  function setSaveStatus(t, bad) { saveStatus = [t, !!bad]; const el = document.getElementById('save-status'); if (el) { el.textContent = t; el.style.color = bad ? '#ff9b8f' : ''; } }
+  const save = () => {
+    clearTimeout(saveTimer);
+    if (Store.mode === 'server') { setSaveStatus('Saving…'); saveTimer = setTimeout(() => Store.push(), 700); return; }
+    saveTimer = setTimeout(() => DB.set('state', state).catch((e) => toast('Could not save: ' + e.message)), 250);
+  };
+  window.addEventListener('beforeunload', (e) => { if (Store.mode === 'server' && (Store.busy || Store.dirtyKeys().length)) { e.preventDefault(); e.returnValue = ''; } });
+  // Tally: through the server when hosted, else through the local connector
+  function bridge(path, body) {
+    if (Store.mode === 'server') return fetch('/api/tally/' + path, body ? { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': Store.csrf }, body: JSON.stringify(body) } : { credentials: 'same-origin' });
+    return fetch(state.settings.tally.bridgeUrl.replace(/\/$/, '') + '/' + path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : undefined);
+  }
+  const bridgeName = () => (Store.mode === 'server' ? 'the server' : state.settings.tally.bridgeUrl);
 
   // ================================================================ UI state
   const today = C.fromDate(new Date(Date.UTC(new Date().getFullYear(), new Date().getMonth(), new Date().getDate())));
@@ -107,7 +202,7 @@
     }
     $('#nav').innerHTML = TABS.map(([k, l]) => `<button data-tab="${k}" class="${ui.tab === k ? 'on' : ''}">${l}${badges[k] ? `<span class="cnt bad">${badges[k]}</span>` : ''}</button>`).join('');
     const last = state.uploads.length ? state.uploads[state.uploads.length - 1].at : null;
-    $('#sidefoot').innerHTML = `${state.companies.length} companies · ${Object.keys(state.invoices).length.toLocaleString()} invoices · ${Object.keys(state.bank).length.toLocaleString()} bank lines<br>${last ? 'Last upload ' + dLabel(last.slice(0, 10)) : 'No uploads yet'}<br>Data stays in this browser.`;
+    $('#sidefoot').innerHTML = `${state.companies.length} companies · ${Object.keys(state.invoices).length.toLocaleString()} invoices · ${Object.keys(state.bank).length.toLocaleString()} bank lines<br>${last ? 'Last upload ' + dLabel(last.slice(0, 10)) : 'No uploads yet'}<br>${Store.mode === 'server' ? `Shared on the server · <span id="save-status" style="${saveStatus[1] ? 'color:#ff9b8f' : ''}">${saveStatus[0]}</span><br>${esc(Store.user)} · <a href="/account" style="color:inherit">Account</a>${Store.admin ? ' · <a href="/users" style="color:inherit">Users</a>' : ''} · <a href="#" data-act="logout" style="color:inherit">Log out</a>` : 'Data stays in this browser.'}`;
     renderTop();
     const v = $('#view');
     if (needsPlan && ui.tab !== 'setup' && ui.tab !== 'alloc') { v.innerHTML = emptyPlan(); return; }
@@ -549,7 +644,7 @@
     const ping = ui.tallyPing;
     const lab = { salesVAT: 'Sales ledger – VAT sales', salesBL: 'Sales ledger – BL exports', salesHK: 'Sales ledger – HK to HK', purchVAT: 'Purchase ledger – VAT', purchBL: 'Purchase ledger – BL', purchHK: 'Purchase ledger – HK to HK', outVAT: 'Output VAT ledger', inVAT: 'Input VAT ledger' };
     return `<div class="card" data-tour="tally-setup"><h2>Tally connection</h2><p class="sub">Confirmed deals are posted through the Tally connector (<span class="mono">tally-connector/tally_bridge.py</span>). It runs on a machine that can reach Tally's XML port. Ledger and voucher type names must match Tally exactly. A party ledger (the buyer, or the seller in a purchase) must already exist in that company.</p>
-      <div class="row"><label class="field">Connector address<input type="text" data-tset="bridgeUrl" value="${esc(T.bridgeUrl)}" style="width:220px"></label>
+      <div class="row">${Store.mode === 'server' ? '<span class="small muted">Deals are posted from the server to Tally (TALLY_URL in the server\'s .env).</span>' : `<label class="field">Connector address<input type="text" data-tset="bridgeUrl" value="${esc(T.bridgeUrl)}" style="width:220px"></label>`}
       <label class="field">&nbsp;<button class="btn" data-act="tally-ping">Test connection</button></label>
       ${ping ? (ping.ok ? `<span class="badge b-good">Connected to Tally at ${esc(ping.tally_url)}</span><span class="small muted">${ping.companies.length} compan${ping.companies.length === 1 ? 'y' : 'ies'} open</span>` : `<span class="badge b-bad">${esc(ping.error)}</span>`) : ''}</div>
       <div class="row top" style="margin-top:10px"><label class="field">Sales voucher type<input type="text" data-tset="vchSales" value="${esc(T.vchSales)}"></label><label class="field">Purchase voucher type<input type="text" data-tset="vchPurchase" value="${esc(T.vchPurchase)}"></label>
@@ -791,11 +886,11 @@
         if (d.post[side] && d.post[side].ok) continue;
         const at = new Date().toISOString().slice(0, 19);
         try {
-          const r = await fetch(state.settings.tally.bridgeUrl.replace(/\/$/, '') + '/import', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ xml: C.tallyXml(state, d, side), deal: d.id, side }) });
+          const r = await bridge('import', { xml: C.tallyXml(state, d, side), deal: d.id, side });
           const j = await r.json();
           if (!j.ok) d.post[side] = { ok: false, at, error: j.error || 'Connector error', lineErrors: [] };
           else { const t = C.parseTallyResponse(j.raw); d.post[side] = Object.assign(t, { at, error: t.recognised ? (t.ok ? '' : '') : 'Unexpected reply from Tally' }); if (!t.recognised) d.post[side].ok = false; }
-        } catch (e) { d.post[side] = { ok: false, at, error: 'Tally connector not running at ' + state.settings.tally.bridgeUrl, lineErrors: [] }; }
+        } catch (e) { d.post[side] = { ok: false, at, error: 'Tally connector not reachable at ' + bridgeName(), lineErrors: [] }; }
         if (!d.post[side].ok) break; // don't post the buyer's side if the seller's failed
       }
       ui.dealFilter = 'all'; save(); invalidate(); render();
@@ -806,18 +901,18 @@
       const side = el.dataset.side, m = C.tallyPartyLedgerXml(state, d, side);
       el.disabled = true; el.textContent = 'Creating…';
       try {
-        const r = await fetch(state.settings.tally.bridgeUrl.replace(/\/$/, '') + '/import', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ xml: m.xml, deal: d.id, side: side + '-ledger' }) });
+        const r = await bridge('import', { xml: m.xml, deal: d.id, side: side + '-ledger' });
         const j = await r.json();
         const t = j.ok ? C.parseTallyResponse(j.raw) : { ok: false, lineErrors: [j.error] };
         if (!t.ok && !/already exists/i.test((t.lineErrors || []).join(' '))) { toast(`Couldn't create "${m.party}": ${(t.lineErrors || []).join('; ') || 'Tally refused it'}`); el.disabled = false; el.textContent = 'Try again'; return; }
         toast(`Ledger "${m.party}" created in ${m.company} under ${m.parent}. Posting the voucher…`);
         delete d.post[side];
         await ACT['post-deal']({ dataset: { id: d.id }, set disabled(v) {}, set textContent(v) {} });
-      } catch (e) { toast('Tally connector not running at ' + state.settings.tally.bridgeUrl); el.disabled = false; el.textContent = 'Try again'; }
+      } catch (e) { toast('Tally connector not reachable at ' + bridgeName()); el.disabled = false; el.textContent = 'Try again'; }
     },
     async 'tally-ping'() {
-      try { const r = await fetch(state.settings.tally.bridgeUrl.replace(/\/$/, '') + '/ping'); ui.tallyPing = await r.json(); }
-      catch (e) { ui.tallyPing = { ok: false, error: 'Connector not running at ' + state.settings.tally.bridgeUrl + '. Start it with Start Tracker.command, or run tally-connector/tally_bridge.py.' }; }
+      try { const r = await bridge('ping'); ui.tallyPing = await r.json(); }
+      catch (e) { ui.tallyPing = { ok: false, error: Store.mode === 'server' ? 'The server did not answer.' : 'Connector not running at ' + state.settings.tally.bridgeUrl + '. Start it with Start Tracker.command, or run tally-connector/tally_bridge.py.' }; }
       render();
     },
     'export-coll'() {
@@ -836,6 +931,11 @@
     async 'load-demo'(el) {
       if (Object.keys(state.invoices).length && !state.demo && !el.classList.contains('arm')) { el.classList.add('arm'); el.textContent = 'Replaces your data. Click to confirm'; setTimeout(() => { el.classList.remove('arm'); el.textContent = 'Load demo data'; }, 3500); return; }
       if (await loadDemo()) { ui.tab = 'overview'; render(); toast('Demo data loaded. The as-at date is set to 15 Feb 2027.'); }
+    },
+    async logout() {
+      if (Store.dirtyKeys().length) await Store.push();
+      const f = document.createElement('form'); f.method = 'post'; f.action = '/logout';
+      const i = document.createElement('input'); i.type = 'hidden'; i.name = '_csrf'; i.value = Store.csrf; f.appendChild(i); document.body.appendChild(f); f.submit();
     },
     'clear-demo'() { const al = state.alloc, as = state.allocSeed; state = C.emptyState(); if (al) state.alloc = al; if (as) state.allocSeed = as; ui.asAt = today; defaultPeriod(); ui.tab = 'setup'; save(); invalidate(); render(); toast('Demo data cleared.'); },
     tour() { Tour.start(); },
@@ -1038,11 +1138,13 @@
 
   // ================================================================ boot
   (async function boot() {
-    try { const s = await DB.get('state'); if (s) { state = Object.assign(C.emptyState(), s); state.settings = Object.assign(C.defaultSettings(), s.settings || {}); const dt = C.defaultSettings().tally; state.settings.tally = Object.assign({}, dt, state.settings.tally || {}); state.settings.tally.ledgers = Object.assign({}, dt.ledgers, state.settings.tally.ledgers || {}); } } catch (e) { toast('Storage unavailable: ' + e.message); }
+    if (await Store.detect() === 'redirect') return;
+    try { const s = await Store.load(); if (s) { state = Object.assign(C.emptyState(), s); state.settings = Object.assign(C.defaultSettings(), s.settings || {}); const dt = C.defaultSettings().tally; state.settings.tally = Object.assign({}, dt, state.settings.tally || {}); state.settings.tally.ledgers = Object.assign({}, dt.ledgers, state.settings.tally.ledgers || {}); } } catch (e) { toast('Storage unavailable: ' + e.message); }
     defaultPeriod(); applyDemoView();
     if (!state.companies.length) ui.tab = 'setup';
     window.AllocUI.init({ getState: () => state, save, toast, invalidate, render });
     render();
     $('#tour-btn').addEventListener('click', () => Tour.start());
+    if (Store.mode === 'server') setInterval(() => Store.poll(), 20000);
   })();
 })();

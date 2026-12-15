@@ -1,0 +1,15 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}E-Invoicing Tracker{% endblock %}</title>
+<link rel="stylesheet" href="/styles.css">
+<style>
+ body{background:var(--bg)} .wrap{max-width:860px;margin:40px auto;padding:0 20px}
+ .top{display:flex;gap:14px;align-items:center;margin-bottom:18px} .top a{color:var(--accent)} .top .sp{flex:1}
+ form.inline{display:inline} .flash{padding:8px 12px;border-radius:6px;margin-bottom:12px;background:var(--goodbg);color:var(--good)}
+ .flash.err{background:var(--badbg);color:var(--bad)} .err{color:var(--bad)} label.field input{width:280px}
+</style></head><body><div class="wrap">
+{% if user %}<div class="top"><b>E-Invoicing Tracker</b><a href="/">Open tracker</a><a href="/account">Account</a>{% if user.role == 'admin' %}<a href="/users">Users</a>{% endif %}<span class="sp"></span><span class="muted">{{ user.username }}</span>
+<form class="inline" method="post" action="/logout"><input type="hidden" name="_csrf" value="{{ csrf }}"><button class="btn sm">Log out</button></form></div>{% endif %}
+{% for kind, msg in flashes %}<div class="flash {{ kind }}">{{ msg }}</div>{% endfor %}
+{% block body %}{% endblock %}
+<p class="small muted" style="margin-top:30px">v{{ version }}</p></div></body></html>
