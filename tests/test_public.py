@@ -1,0 +1,84 @@
+"""Checks run by the auto-updater before new code goes live (deploy/windows/update-server.ps1)."""
+import os
+import re
+import tempfile
+
+import pytest
+
+os.environ["TRACKER_DATA_DIR"] = tempfile.mkdtemp()
+os.environ["TRACKER_ADMIN_PASSWORD"] = "first-admin-pass"
+os.environ["TRACKER_HTTPS"] = "0"          # the server's .env says 1; the test client uses plain http
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+from server import db  # noqa: E402
+from server.main import app  # noqa: E402
+
+
+@pytest.fixture(scope="module")
+def client():
+    db.init_engine()
+    with TestClient(app) as c:
+        yield c
+
+
+def csrf_from(html):
+    return re.search(r'name="_csrf" value="([^"]+)"', html).group(1)
+
+
+def login(c, user="admin", pw="first-admin-pass"):
+    tok = csrf_from(c.get("/login").text)
+    return c.post("/login", data={"_csrf": tok, "username": user, "password": pw, "next": "/"}, follow_redirects=False)
+
+
+def test_health(client):
+    r = client.get("/health")
+    assert r.status_code == 200 and r.json()["ok"]
+
+
+def test_requires_login(client):
+    client.cookies.clear()
+    assert client.get("/", follow_redirects=False).status_code == 303
+    assert client.get("/api/state").status_code == 401
+    assert client.get("/api/tally/ping").status_code == 401
+
+
+def test_wrong_password(client):
+    client.cookies.clear()
+    assert login(client, pw="nope").status_code == 401
+
+
+def test_app_files_but_never_data(client):
+    client.cookies.clear()
+    assert client.get("/app.js").status_code == 200
+    assert client.get("/vendor/xlsx.full.min.js").status_code == 200
+    for p in ("/data/alloc2027-seed.json", "/demo/demo-state.json", "/../server/config.py", "/%2e%2e/.env", "/.env"):
+        assert client.get(p).status_code == 404, p
+
+
+def test_state_roundtrip_and_conflict(client):
+    client.cookies.clear()
+    assert login(client).status_code == 303
+    me = client.get("/api/me").json()
+    h = {"X-CSRF-Token": me["csrf"]}
+    assert client.put("/api/state", json={"changes": {"deals": {"base": 0, "value": [1]}}}).status_code == 403   # no CSRF token
+    r = client.put("/api/state", json={"changes": {"deals": {"base": 0, "value": [{"id": "a"}]}}}, headers=h)
+    assert r.status_code == 200 and r.json()["versions"]["deals"] == 1
+    r = client.put("/api/state", json={"changes": {"deals": {"base": 0, "value": []}}}, headers=h)     # stale copy
+    assert r.status_code == 409 and r.json()["keys"]["deals"]["value"] == [{"id": "a"}]
+    r = client.put("/api/state", json={"changes": {"deals": {"base": 1, "value": [{"id": "b"}]}}}, headers=h)
+    assert r.status_code == 200 and r.json()["versions"]["deals"] == 2
+    assert client.get("/api/state/versions").json()["deals"] == 2
+    assert client.get("/api/state?keys=deals").json()["keys"]["deals"]["value"] == [{"id": "b"}]
+    assert client.put("/api/state", json={"changes": {"bad key!": {"base": 0, "value": 1}}}, headers=h).status_code == 400
+
+
+def test_tally_only_allows_vouchers(client):
+    me = client.get("/api/me").json()
+    r = client.post("/api/tally/import", json={"xml": "<ENVELOPE><HEADER><TALLYREQUEST>Import</TALLYREQUEST></HEADER><BODY>delete everything</BODY></ENVELOPE>"},
+                    headers={"X-CSRF-Token": me["csrf"]})
+    assert r.status_code == 400
+
+
+def test_users_admin_only(client):
+    assert client.get("/users").status_code == 200

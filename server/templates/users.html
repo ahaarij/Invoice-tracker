@@ -1,0 +1,14 @@
+{% extends "base.html" %}{% block body %}
+<div class="card"><h2>Users</h2><p class="sub">Everyone signed in can view and edit the tracker. Admins also manage users here.</p>
+<form method="post" action="/users" class="row"><input type="hidden" name="_csrf" value="{{ csrf }}"><input type="hidden" name="action" value="add">
+<input type="text" name="username" placeholder="New username" required><label class="row small"><input type="checkbox" name="admin"> admin</label><button class="btn pri">Add user</button></form>
+<div class="tw" style="margin-top:12px"><table><thead><tr><th>User</th><th>Role</th><th>Status</th><th></th></tr></thead><tbody>
+{% for u in users %}<tr><td>{{ u.username }}</td><td>{{ u.role }}</td><td>{{ 'active' if u.active else 'disabled' }}</td><td>
+{% for act, label in [('reset','Reset password'), ('disable' if u.active else 'enable', 'Disable' if u.active else 'Enable'), ('make-user' if u.role == 'admin' else 'make-admin', 'Make user' if u.role == 'admin' else 'Make admin')] %}
+{% if act == 'reset' or u.id != user.id %}<form class="inline" method="post" action="/users"><input type="hidden" name="_csrf" value="{{ csrf }}"><input type="hidden" name="action" value="{{ act }}"><input type="hidden" name="username" value="{{ u.username }}"><button class="btn sm">{{ label }}</button></form>{% endif %}
+{% endfor %}</td></tr>{% endfor %}</tbody></table></div></div>
+<div class="card"><h2>Activity</h2><p class="sub">The last 200 sign-ins, saves, Tally postings and user changes.</p>
+<div class="tw"><table><thead><tr><th>When (UTC)</th><th>User</th><th>What</th><th>Detail</th></tr></thead><tbody>
+{% for l in logs %}<tr><td class="small">{{ l.at.strftime('%Y-%m-%d %H:%M') }}</td><td>{{ l.username }}</td><td>{{ l.action }}</td><td class="small">{{ l.summary }}</td></tr>{% endfor %}
+</tbody></table></div></div>
+{% endblock %}
