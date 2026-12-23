@@ -1,0 +1,39 @@
+# Changelog
+
+The version on screen (sidebar, under the app name) is the one in `app/version.js`. Every release is tagged `vX.Y.Z` in git.
+
+## v2.5.0 – 23 Dec 2026
+- Version number shown in the app; a notice offers a reload when a newer version is deployed.
+- Release tags and this changelog.
+
+## v2.4.0 – 23 Dec 2026
+- Invoice planning company by company, with purchase and sale counts.
+- Product, quantity and rate columns (filled once the product list is loaded).
+- Minimum invoice value per company; changing it re-plans that company.
+- Invoices on random business days; purchases start on the first day of the period.
+
+## v2.3.0 – 23 Dec 2026
+- 2027 projection from the master audit file: 2026 VAT quarters × decided growth; balance split 30% HK to HK, 70% BL.
+- Simple invoice list: invoice from → invoice to → amount.
+- All planner data wiped once for a fresh start.
+
+## v2.2.0 – 23 Dec 2026
+- Weekly sales and purchase targets per company.
+- Purchases dated before sales; payments never on a collection day.
+- New tabs: Ageing, VAT registration (only VAT-registered UAE companies allocated), Bank accounts.
+- Dark mode (Auto / Light / Dark).
+
+## v2.1.0 – 23 Dec 2026
+- Apple-style interface.
+
+## v2.0.0 – 23 Dec 2026
+- Tracker replaced by the 4-tab planner (mapping, projection, invoice planning, reconciliation); Tally removed.
+
+## v1.1.0
+- Hosted as a web app for the team.
+
+## v1.0.1
+- Windows build fix.
+
+## v1.0.0
+- E-Invoicing Tracker with 2027 allocation.

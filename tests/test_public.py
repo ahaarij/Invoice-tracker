@@ -78,3 +78,15 @@ def test_tally_removed(client):
 
 def test_users_admin_only(client):
     assert client.get("/users").status_code == 200
+
+
+def test_version_matches_changelog(client):
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    js = open(os.path.join(root, "app", "version.js"), encoding="utf-8").read()
+    v = re.search(r"APP_VERSION\s*=\s*'(\d+\.\d+\.\d+)'", js)
+    assert v, "app/version.js must set APP_VERSION = 'X.Y.Z'"
+    log = open(os.path.join(root, "CHANGELOG.md"), encoding="utf-8").read()
+    top = re.search(r"^## v(\d+\.\d+\.\d+)", log, re.M)
+    assert top and top.group(1) == v.group(1), "the top CHANGELOG entry must be the version in app/version.js"
+    client.cookies.clear()
+    assert v.group(1) in client.get("/version.js").text

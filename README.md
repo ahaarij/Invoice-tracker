@@ -55,3 +55,8 @@ See **docs/deploy-server.md**. Everyone signs in at the tunnel address; the data
 ## Run locally
 `./run.sh` (Mac) or `run.bat` (Windows) runs the same server at http://localhost:8765 with sign-in.
 Or double-click **Start Tracker.command** for a single-browser copy (data stays in that browser; use *Download backup*).
+
+## Versions
+The version on screen (sidebar, under the app name) comes from `app/version.js`; the history is in `CHANGELOG.md`.
+To release: bump `APP_VERSION` in `app/version.js`, add an entry at the top of `CHANGELOG.md`, commit, then
+`git tag vX.Y.Z && git push origin main --tags`. Open pages on the server show "Version X is available – reload" within two minutes of the update.

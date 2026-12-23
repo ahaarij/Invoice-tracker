@@ -289,3 +289,5 @@ table.simple tr.grp td { font-size: 12px; color: var(--ink2); }
 .pill { font-size: 12px; color: var(--ink2); background: var(--fill2); padding: 3px 10px; border-radius: 980px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .cosec .tw { margin-top: 14px; margin-bottom: -14px; }
 .cosec .empty-in { padding-bottom: 0; }
+.upd { background: var(--accent2); color: var(--ink); border-radius: 9px; padding: 8px 10px; margin-bottom: 12px; }
+.upd a { color: var(--accent); text-decoration: none; font-weight: 600; }

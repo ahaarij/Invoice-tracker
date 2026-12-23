@@ -21,6 +21,12 @@
   let state = emptyState();
   // raising this number empties all planner data once ("start over"); 3 = fresh start of 23-Dec-2026
   const DATA_EPOCH = 3;
+  const VERSION = window.APP_VERSION || 'dev';
+  let newVersion = null;   // set when the server has a newer version than this open page
+  async function checkVersion() {
+    if (Store.mode !== 'server') return;
+    try { const t = await (await fetch('/version.js', { cache: 'no-store' })).text(); const m = t.match(/APP_VERSION\s*=\s*'([^']+)'/); if (m && m[1] !== VERSION && m[1] !== newVersion) { newVersion = m[1]; render(); } } catch (e) { /* offline */ }
+  }
 
   // ================================================================ storage: browser (IndexedDB) or the shared server
   const DB = {
@@ -497,7 +503,8 @@
     const badge = { banks: nBank ? `<span class="cnt">${nBank}</span>` : '', vat: state.vatReg.length ? '' : '<span class="cnt bad">!</span>', mapping: errs ? `<span class="cnt bad">${errs}</span>` : '', recon: rem ? `<span class="cnt bad">${rem}</span>` : '', invoices: (() => { const n = state.invPlan.filter((i) => i.status === 'suggested').length; return n ? `<span class="cnt">${n}</span>` : ''; })() };
     $('#nav').innerHTML = TABS.map(([k, l, ic]) => `<button data-tab="${k}" class="${ui.tab === k ? 'on' : ''}">${I[ic]}<span class="l">${l}</span>${badge[k] || ''}</button>`).join('');
     const nConf = state.invPlan.filter((i) => i.status === 'confirmed').length;
-    $('#sidefoot').innerHTML = `${state.groupCos.length} companies, ${state.partyMap.length} mapping rows<br>${nConf} invoices confirmed<br><br>` +
+    const av = document.getElementById('appver'); if (av) av.textContent = `UAE · ${state.plannerSettings.year} · v${VERSION}`;
+    $('#sidefoot').innerHTML = (newVersion ? `<div class="upd">Version ${esc(newVersion)} is available.<br><a href="#" data-act="reload">Reload to update</a></div>` : '') + `${state.groupCos.length} companies, ${state.partyMap.length} mapping rows<br>${nConf} invoices confirmed<br><br>` +
       (Store.mode === 'server' ? `Signed in as <b>${esc(Store.user)}</b> &nbsp;<span id="save-status" style="${saveStatus[1] ? 'color:var(--bad)' : ''}">${saveStatus[0]}</span><br><a href="/account">Account</a>${Store.admin ? ' &nbsp; <a href="/users">Users</a>' : ''} &nbsp; <a href="#" data-act="logout">Log out</a>`
         : 'Data stays in this browser.<br><a href="#" data-act="backup">Download backup</a> &nbsp; <a href="#" data-act="restore">Restore</a>') +
       `<div class="seg theme" role="group" aria-label="Appearance">${[['auto', 'Auto'], ['light', I.sun], ['dark', I.moon]].map(([k, l]) => `<button data-theme-set="${k}" class="${theme() === k ? 'on' : ''}" title="${k === 'auto' ? 'Match the system' : k[0].toUpperCase() + k.slice(1)}">${l}</button>`).join('')}</div>`;
@@ -1145,6 +1152,7 @@
     const inv = tr && tr.dataset.iid ? state.invPlan.find((i) => i.id === tr.dataset.iid) : null;
     const A = {
       logout() { const f = document.createElement('form'); f.method = 'post'; f.action = '/logout'; f.innerHTML = `<input type="hidden" name="_csrf" value="${esc(Store.csrf)}">`; document.body.appendChild(f); f.submit(); },
+      reload() { location.reload(); },
       backup() { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(state)], { type: 'application/json' })); a.download = `einvoicing-planner-backup ${TODAY}.json`; a.click(); },
       async restore() { const f = await pickFile('.json'); if (!f) return; try { state = JSON.parse(await f.text()); fixState(); save(); render(); toast('Backup restored.'); } catch (x) { toast('Not a backup file.'); } },
       'import-map': importMapping, 'import-proj': importProjection, 'import-audit': importAudit,
@@ -1283,6 +1291,6 @@
     if (state.dataEpoch !== DATA_EPOCH) { const fresh = emptyState(); Object.keys(fresh).forEach((k) => (state[k] = fresh[k])); state.dataEpoch = DATA_EPOCH; save(); }
     const q = Math.ceil((now.getMonth() + 1) / 3); ui.period = now.getFullYear() === state.plannerSettings.year ? 'Q' + q : 'Q1';
     render();
-    if (Store.mode === 'server') setInterval(() => Store.poll(), 20000);
+    if (Store.mode === 'server') { setInterval(() => Store.poll(), 20000); setInterval(checkVersion, 120000); }
   })();
 })();
