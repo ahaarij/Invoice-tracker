@@ -2,6 +2,11 @@
 
 The version on screen (sidebar, under the app name) is the one in `app/version.js`. Every release is tagged `vX.Y.Z` in git.
 
+## v2.13.0 – 23 Dec 2026
+- Filters in the app: every column of every table on every tab has a filter button (like Excel). Tick the values to
+  show, search the list, Select all, Clear. A bar shows "showing X of Y rows" with Clear filters. Filters stay while
+  you switch tabs; in Invoice planning one filter applies to all the company lists.
+
 ## v2.12.0 – 23 Dec 2026
 - Projection in plain words: a short "how 2027 is worked out" list, and for each kind of invoice (VAT invoices, Export
   (BL), HK to HK) a Sales and a Purchases column. Total sales and total purchases for 2027 per company. Notes sit under

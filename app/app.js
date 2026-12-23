@@ -831,7 +831,123 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
     else if (ui.tab === 'vat') { $('#top').innerHTML = topBar('VAT registration'); v.innerHTML = viewVat(); }
     else { $('#top').innerHTML = topBar('Bank accounts'); v.innerHTML = viewBanks(); }
     requestAnimationFrame(() => $$('.rings circle[data-off]').forEach((c) => (c.style.strokeDashoffset = c.dataset.off)));
+    closeFilter(); tableFilters();
   }
+
+  // ================================================================ column filters on every table (like Excel)
+  // Every column with a heading gets a filter button: tick the values to show. Filters last for the session and apply
+  // to every table with the same headings on the tab (e.g. all the company lists in Invoice planning).
+  const filt = {};   // table key → { column → Set of values shown }
+  let fpop = null;
+  const BLANK = '(Blank)';
+  const cellVal = (td) => {
+    if (!td) return '';
+    const sel = td.querySelector('select'); if (sel) return ((sel.selectedOptions[0] || {}).textContent || '').trim();
+    const inp = td.querySelector('input:not([type=checkbox])'); if (inp) return String(inp.value).trim();
+    return td.textContent.replace(/\s+/g, ' ').trim();
+  };
+  function headLeaves(thead) {   // the heading cell over each column (two-row headings handled)
+    const grid = [];
+    [...thead.rows].forEach((tr, r) => { grid[r] = grid[r] || []; let c = 0;
+      [...tr.cells].forEach((th) => { while (grid[r][c]) c++; const rs = th.rowSpan || 1, cs = th.colSpan || 1;
+        for (let a = 0; a < rs; a++) for (let b = 0; b < cs; b++) { grid[r + a] = grid[r + a] || []; grid[r + a][c + b] = th; } c += cs; }); });
+    return (grid[grid.length - 1] || []).map((th) => (th && (th.colSpan || 1) === 1 ? th : null));
+  }
+  const rowCells = (tr) => ([...tr.cells].some((td) => (td.colSpan || 1) > 1) ? null : [...tr.cells]);
+  const tKey = (t) => ui.tab + '|' + [...t.tHead.rows].map((r) => [...r.cells].map((c) => c.textContent.replace(/\s+/g, ' ').trim()).join('¦')).join('/');
+  const tablesOf = (key) => $$('#view table').filter((t) => t.tHead && t.tBodies[0] && t.dataset.fk === key);
+  const dataRows = (t) => { const n = headLeaves(t.tHead).length; return [...t.tBodies[0].rows].filter((tr) => !tr.classList.contains('tot') && (rowCells(tr) || []).length === n); };
+  const passes = (cells, F, skip) => Object.keys(F).every((c) => +c === skip || F[c].has(cellVal(cells[+c]) || BLANK));
+  function tableFilters() {
+    $$('#view table').forEach((t) => {
+      if (!t.tHead || !t.tBodies[0] || t.classList.contains('matrix')) return;
+      const key = tKey(t); t.dataset.fk = key;
+      if (dataRows(t).length < 2 && !filt[key]) return;
+      headLeaves(t.tHead).forEach((th, c) => {
+        if (!th || !th.textContent.trim() || th.querySelector('.fbtn')) return;
+        const b = document.createElement('button');
+        b.type = 'button'; b.className = 'fbtn'; b.dataset.fc = c; b.title = 'Filter';
+        b.setAttribute('aria-label', 'Filter ' + th.textContent.trim());
+        b.innerHTML = '<svg viewBox="0 0 16 16" width="11" height="11" aria-hidden="true"><path d="M2 3h12l-4.6 5.4V13l-2.8-1.4V8.4z" fill="currentColor"/></svg>';
+        th.appendChild(b);
+      });
+      applyFilter(t);
+    });
+  }
+  function applyFilter(t) {
+    const key = t.dataset.fk, F = filt[key] || {}, on = Object.keys(F).length;
+    const all = dataRows(t); let shown = 0;
+    let group = null, groupAny = false;
+    const endGroup = () => { if (group) group.hidden = !groupAny; };
+    [...t.tBodies[0].rows].forEach((tr) => {
+      const cells = rowCells(tr);
+      if (!cells || cells.length !== headLeaves(t.tHead).length) { if (!tr.classList.contains('tot')) { endGroup(); group = tr; groupAny = false; } return; }
+      if (tr.classList.contains('tot')) return;
+      const ok = !on || passes(cells, F); tr.hidden = !ok; if (ok) { shown++; groupAny = true; }
+    });
+    endGroup(); if (!on && group) group.hidden = false;
+    t.querySelectorAll('.fbtn').forEach((b) => b.classList.toggle('on', !!F[b.dataset.fc]));
+    const box = t.closest('.tw') || t, prev = box.previousElementSibling;
+    if (prev && prev.classList.contains('fbar')) prev.remove();
+    if (on) {
+      const bar = document.createElement('div'); bar.className = 'fbar';
+      bar.innerHTML = `<span>Filtered: showing <b>${shown}</b> of ${all.length} rows</span><button type="button" class="btn sm fclear">Clear filters</button>`;
+      box.parentNode.insertBefore(bar, box);
+    }
+  }
+  function closeFilter() { if (fpop) { fpop.remove(); fpop = null; } }
+  function openFilter(btn) {
+    closeFilter();
+    const t = btn.closest('table'), key = t.dataset.fk, c = +btn.dataset.fc, F = filt[key] || {};
+    // values in this column, among rows that pass the other filters, across all tables with these headings
+    const count = new Map();
+    tablesOf(key).forEach((tt) => dataRows(tt).forEach((tr) => { const cells = rowCells(tr); if (!passes(cells, F, c)) return; const v = cellVal(cells[c]) || BLANK; count.set(v, (count.get(v) || 0) + 1); }));
+    if (F[c]) F[c].forEach((v) => { if (!count.has(v)) count.set(v, 0); });
+    const num = (v) => { const x = parseFloat(String(v).replace(/[, %]/g, '')); return isNaN(x) ? null : x; };
+    const vals = [...count.keys()], numeric = vals.every((v) => v === BLANK || num(v) != null);
+    vals.sort((a, b) => (a === BLANK) - (b === BLANK) || (numeric ? num(a) - num(b) : a.localeCompare(b, undefined, { numeric: true })));
+    const sel = new Set(F[c] ? [...F[c]] : vals);
+    const name = btn.parentNode.textContent.trim();
+    const p = document.createElement('div'); p.className = 'fpop'; p.setAttribute('role', 'dialog'); p.setAttribute('aria-label', 'Filter ' + name);
+    p.innerHTML = `<div class="fp-h">${esc(name)}</div><input type="search" class="fp-q" placeholder="Search" aria-label="Search values">
+      <label class="fp-all"><input type="checkbox"> Select all</label><div class="fp-list"></div>
+      <div class="fp-b"><button type="button" class="btn sm fp-clear">Clear</button><span class="sp"></span><button type="button" class="btn sm fp-cancel">Cancel</button><button type="button" class="btn sm pri fp-ok">OK</button></div>`;
+    const list = p.querySelector('.fp-list'), q = p.querySelector('.fp-q'), all = p.querySelector('.fp-all input');
+    const draw = () => {
+      const term = q.value.trim().toLowerCase(), vis = vals.filter((v) => !term || v.toLowerCase().includes(term));
+      list.innerHTML = vis.slice(0, 600).map((v) => `<label><input type="checkbox" value="${esc(v)}" ${sel.has(v) ? 'checked' : ''}><span>${esc(v)}</span><em>${count.get(v) || 0}</em></label>`).join('') + (vis.length > 600 ? `<div class="muted small">${vis.length - 600} more: type to narrow</div>` : '') + (!vis.length ? '<div class="muted small">No match</div>' : '');
+      all.checked = vis.length && vis.every((v) => sel.has(v)); all.indeterminate = !all.checked && vis.some((v) => sel.has(v));
+    };
+    list.addEventListener('change', (e) => { const v = e.target.value; e.target.checked ? sel.add(v) : sel.delete(v); draw(); });
+    all.addEventListener('change', () => { const term = q.value.trim().toLowerCase(); vals.filter((v) => !term || v.toLowerCase().includes(term)).forEach((v) => (all.checked ? sel.add(v) : sel.delete(v))); draw(); });
+    q.addEventListener('input', draw);
+    const done = (set) => {
+      const G = filt[key] || (filt[key] = {});
+      if (set === null || set.size === vals.length) delete G[c]; else G[c] = set;
+      if (!Object.keys(G).length) delete filt[key];
+      closeFilter(); tablesOf(key).forEach(applyFilter); btn.focus();
+    };
+    p.querySelector('.fp-ok').addEventListener('click', () => {
+      const term = q.value.trim().toLowerCase();   // with a search typed, OK keeps the ticked values that match it
+      done(new Set(term ? [...sel].filter((v) => v.toLowerCase().includes(term)) : sel));
+    });
+    p.querySelector('.fp-clear').addEventListener('click', () => done(null));
+    p.querySelector('.fp-cancel').addEventListener('click', () => { closeFilter(); btn.focus(); });
+    p.addEventListener('keydown', (e) => { if (e.key === 'Escape') { closeFilter(); btn.focus(); } if (e.key === 'Enter' && e.target === q) p.querySelector('.fp-ok').click(); });
+    document.body.appendChild(p); fpop = p; draw();
+    const r = btn.getBoundingClientRect(), w = p.offsetWidth, h = p.offsetHeight;
+    p.style.left = Math.max(8, Math.min(window.innerWidth - w - 8, r.left - 10)) + 'px';
+    p.style.top = (r.bottom + h + 8 > window.innerHeight ? Math.max(8, r.top - h - 6) : r.bottom + 6) + 'px';
+    q.focus();
+  }
+  document.addEventListener('click', (e) => {
+    const b = e.target.closest('.fbtn');
+    if (b) { e.preventDefault(); e.stopPropagation(); fpop && fpop.dataset.for === b.dataset.fc + b.closest('table').dataset.fk ? closeFilter() : (openFilter(b), fpop && (fpop.dataset.for = b.dataset.fc + b.closest('table').dataset.fk)); return; }
+    const cl = e.target.closest('.fclear');
+    if (cl) { e.preventDefault(); e.stopPropagation(); const box = cl.closest('.fbar').nextElementSibling, t = box && (box.matches('table') ? box : box.querySelector('table')); if (t) { delete filt[t.dataset.fk]; tablesOf(t.dataset.fk).forEach(applyFilter); } return; }
+    if (fpop && !e.target.closest('.fpop')) closeFilter();
+  }, true);
+  window.addEventListener('resize', closeFilter);
   window.addEventListener('scroll', () => $('#top').classList.toggle('scrolled', window.scrollY > 4), { passive: true });
   function periodOpts() {
     const ps = ['Y', ...QS, ...Array.from({ length: 12 }, (_, i) => 'M' + String(i + 1).padStart(2, '0'))];
