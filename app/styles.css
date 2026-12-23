@@ -298,3 +298,18 @@ table.weeks tr.wkrow { cursor: default; }
 table.weeks tr.wkrow:hover td { background: var(--rowhover); }
 table.weeks tr.sel td { background: var(--accent2); }
 table.weeks tr.sel td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
+/* projection: sales and purchases per kind of invoice */
+ol.steps { margin: 8px 0 6px; padding-left: 20px; color: var(--ink2); font-size: 13px; line-height: 1.6; max-width: 820px; }
+ol.steps b { color: var(--ink); font-weight: 600; }
+table.proj th.grp { text-align: center; border-bottom: 2px solid var(--line); padding-bottom: 6px; }
+table.proj th.grp span { display: block; color: var(--ink); font-weight: 600; }
+table.proj th.grp small { display: block; font-weight: 400; font-size: 11px; color: var(--ink3); text-transform: none; letter-spacing: 0; }
+table.proj th.g-VAT.grp { border-bottom-color: var(--ring-vat); } table.proj th.g-BL.grp { border-bottom-color: var(--ring-bl); } table.proj th.g-HK.grp { border-bottom-color: var(--ring-hk); } table.proj th.g-tot.grp { border-bottom-color: var(--ink3); }
+table.proj th.sub { font-size: 11px; }
+table.proj td.buy { color: var(--ink2); }
+table.proj td.g-tot, table.proj th.g-tot { background: var(--rowalt); }
+table.proj td:first-child { min-width: 190px; max-width: 240px; white-space: normal; line-height: 1.3; }
+table.proj .pnotes { margin-top: 4px; display: flex; flex-wrap: wrap; gap: 4px; }
+table.proj .pnotes .badge { font-size: 10.5px; }
+table.proj input[data-pc] { min-width: 110px !important; width: 110px; }
+table.proj td, table.proj th { padding-left: 7px; padding-right: 7px; }

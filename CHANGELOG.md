@@ -2,6 +2,11 @@
 
 The version on screen (sidebar, under the app name) is the one in `app/version.js`. Every release is tagged `vX.Y.Z` in git.
 
+## v2.12.0 – 23 Dec 2026
+- Projection in plain words: a short "how 2027 is worked out" list, and for each kind of invoice (VAT invoices, Export
+  (BL), HK to HK) a Sales and a Purchases column. Total sales and total purchases for 2027 per company. Notes sit under
+  the company name. The by-quarter view shows the same Sales / Purchases split.
+
 ## v2.11.0 – 23 Dec 2026
 - New invoice export (both Export buttons in Invoice planning): a formatted workbook with Summary (headline figures and
   a by-company table against the projection), Invoices (every purchase and sale, from → to), Invoice detail (one row per

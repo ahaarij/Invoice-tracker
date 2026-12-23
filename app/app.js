@@ -944,29 +944,46 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
   }
   function viewProjection() {
     if (!state.groupCos.length) return empty('No companies yet', 'Load the mapping workbook first (Buyer–supplier mapping tab).');
-    const y = state.plannerSettings.year, hk = hkShare();
-    let h = `<div class="card"><div class="card-head"><div><h2>How ${y} is projected</h2><p class="sub">VAT invoices: each quarter's ${y - 1} VAT sales (master audit file) grown by the company's ${y} growth rate. Revenue ${y} = revenue ${y - 1} × (1 + growth). What is left after VAT is split ${pct(hk, 0)} HK to HK and ${pct(1 - hk, 0)} BL (export), evenly over the four quarters.</p></div>
+    const y = state.plannerSettings.year, hk = hkShare(), mg = +state.plannerSettings.margin || 0, m = 1 - mg;
+    // the three kinds of invoice, in plain words
+    const KINDS = [['VAT', 'VAT invoices', 'UAE buyers, 5% VAT'], ['BL', 'Export (BL)', `Shipped out, no VAT, ${pct(1 - hk, 0)}`], ['HK', 'HK to HK', `Outside the UAE, ${pct(hk, 0)}`]];
+    let h = `<div class="card"><div class="card-head"><div><h2>How ${y} is worked out</h2>
+        <ol class="steps"><li><b>Total sales ${y}</b> = sales ${y - 1} × (1 + the company's growth rate).</li>
+        <li><b>VAT invoices</b> (sales to UAE buyers, with 5% VAT): each quarter of ${y - 1} from the master audit file, grown by the same rate.</li>
+        <li>The rest of the sales go outside the UAE: <b>${pct(1 - hk, 0)} as Export (BL)</b> and <b>${pct(hk, 0)} as HK to HK</b>, spread evenly over the four quarters.</li>
+        <li><b>Purchases</b> = what has to be bought to make those sales: sales less the ${pct(mg, 0)} margin.</li></ol>
+        <p class="sub">All amounts are AED, before VAT.</p></div>
       <div class="actions"><button class="btn pri" data-act="import-audit">${I.down}Load audit file</button><button class="btn" data-act="import-proj">${I.down}Load projection file</button></div></div>
-      <div class="row"><label class="ctl">HK to HK share of the balance %<input type="number" step="1" data-s="hkShare" data-pct="1" value="${Math.round(hk * 100)}" style="width:70px"></label><span class="small muted">BL gets the rest: ${pct(1 - hk, 0)}</span></div></div>`;
-    const T = Array(7).fill(0);
-    h += `<div class="card"><div class="tw"><table><thead><tr><th>Company</th><th class="num">Revenue ${y - 1}</th><th class="num">Growth ${y}</th><th class="num">Revenue ${y}</th><th class="num">VAT sales ${y - 1}</th><th class="num">VAT ${y}</th><th class="num">Balance</th><th class="num">HK to HK ${pct(hk, 0)}</th><th class="num">BL ${pct(1 - hk, 0)}</th><th>Note</th></tr></thead><tbody>`;
+      <div class="row"><label class="ctl">HK to HK share of the sales outside the UAE %<input type="number" step="1" data-s="hkShare" data-pct="1" value="${Math.round(hk * 100)}" style="width:70px"></label><span class="small muted">Export (BL) gets the rest: ${pct(1 - hk, 0)}</span></div></div>`;
+    const T = Array(9).fill(0);
+    const grpHead = KINDS.map(([k, n, d]) => `<th colspan="2" class="grp g-${k}"><span>${n}</span><small>${d}</small></th>`).join('');
+    h += `<div class="card"><div class="tw"><table class="proj"><thead>
+      <tr><th rowspan="2">Company</th><th rowspan="2" class="num">Sales ${y - 1}</th><th rowspan="2" class="num">Growth ${y}</th><th rowspan="2" class="num g-tot">Total sales ${y}</th><th rowspan="2" class="num g-tot">Total purchases ${y}</th>${grpHead}</tr>
+      <tr>${KINDS.map(([k]) => k).map((k) => `<th class="num sub g-${k}">Sales</th><th class="num sub g-${k}">Purchases</th>`).join('')}</tr></thead><tbody>`;
     state.groupCos.forEach((c) => {
-      const P = pcRead(c.id), g = growthFor(c.id), v26 = QS.reduce((s, q) => s + (vat26(c.id, q) || 0), 0), r27 = rev27(c.id), v27 = vat27Y(c.id), bal = balance27(c.id);
+      const P = pcRead(c.id), g = growthFor(c.id), r27 = rev27(c.id), v27 = vat27Y(c.id), bal = balance27(c.id);
+      const sl = { VAT: v27, BL: bal * (1 - hk), HK: bal * hk }, all = sl.VAT + sl.BL + sl.HK;
       const notes = [];
       if (state.vatReg.length && !vatOk(c.name)) notes.push('<span class="badge b-bad">Not VAT registered: no invoices</span>');
-      if (!P.a2026) notes.push('<span class="badge b-warn">No revenue 2026</span>');
-      if (!hasVat26(c.id)) notes.push(`<span class="badge b-warn">No 2026 VAT${P.vatNote ? ': ' + esc(P.vatNote) : ''}</span>`);
+      if (!P.a2026) notes.push('<span class="badge b-warn">No sales 2026</span>');
+      if (!hasVat26(c.id)) notes.push(`<span class="badge b-warn">No 2026 VAT figures${P.vatNote ? ': ' + esc(P.vatNote) : ''}</span>`);
       if (g == null) notes.push('<span class="badge b-warn">No growth rate</span>'); else if (P.gSrc === '2026') notes.push('<span class="badge b-n">2026 rate used (no 2027 rate set)</span>');
-      if (r27 && v27 > r27) notes.push('<span class="badge b-warn">VAT above revenue</span>');
-      [P.a2026 || 0, r27, v26, v27, bal, bal * hk, bal * (1 - hk)].forEach((x, k) => (T[k] += x));
-      h += `<tr class="${ui.projCo === c.id ? 'qrow' : ''}" data-cid="${c.id}"><td><a href="#" data-ui-set="projCo=${c.id}">${esc(c.name)}</a></td><td><input type="number" data-pc="a2026" value="${esc(P.a2026)}" style="min-width:120px"></td>
-        <td><input type="number" step="0.1" data-g27="1" value="${g == null ? '' : r2(g * 100)}" style="width:80px;min-width:70px" title="%"></td><td class="num">${fmt(r27)}</td><td class="num">${fmt(v26)}</td><td class="num">${fmt(v27)}</td><td class="num">${fmt(bal)}</td><td class="num">${fmt(bal * hk)}</td><td class="num">${fmt(bal * (1 - hk))}</td><td>${notes.join(' ')}</td></tr>`;
+      if (r27 && v27 > r27) notes.push('<span class="badge b-warn">VAT sales above total sales</span>');
+      const vals = [P.a2026 || 0, r27, all * m, sl.VAT, sl.VAT * m, sl.BL, sl.BL * m, sl.HK, sl.HK * m];
+      vals.forEach((x, k) => (T[k] += x));
+      h += `<tr class="${ui.projCo === c.id ? 'qrow' : ''}" data-cid="${c.id}"><td><a href="#" data-ui-set="projCo=${c.id}">${esc(c.name)}</a>${notes.length ? `<div class="pnotes">${notes.join(' ')}</div>` : ''}</td><td><input type="number" data-pc="a2026" value="${esc(P.a2026)}" style="min-width:120px"></td>
+        <td><input type="number" step="0.1" data-g27="1" value="${g == null ? '' : r2(g * 100)}" style="width:80px;min-width:70px" title="%"></td><td class="num sell g-tot"><b>${fmt(r27)}</b></td><td class="num buy g-tot"><b>${fmt(all * m)}</b></td>
+        ${vals.slice(3).map((v, k) => `<td class="num ${k % 2 ? 'buy' : 'sell'}">${fmt(v)}</td>`).join('')}</tr>`;
     });
-    h += `<tr class="tot"><td>Total</td><td class="num">${fmt(T[0])}</td><td class="num">${pct(T[0] ? T[1] / T[0] - 1 : null)}</td>${T.slice(1).map((v) => `<td class="num">${fmt(v)}</td>`).join('')}<td></td></tr></tbody></table></div></div>`;
+    h += `<tr class="tot"><td>Total</td><td class="num">${fmt(T[0])}</td><td class="num">${pct(T[0] ? T[1] / T[0] - 1 : null)}</td>${T.slice(1).map((v, k) => `<td class="num ${k < 2 ? 'g-tot' : ''}">${fmt(v)}</td>`).join('')}</tr></tbody></table></div>
+      <p class="small muted" style="margin-top:10px">Click a company to see it by quarter and correct its ${y - 1} VAT figures.</p></div>`;
     if (ui.projCo && coById(ui.projCo)) {
       const c = coById(ui.projCo);
-      h += `<div class="card"><h2>${esc(c.name)}, by quarter</h2><p class="sub">${y - 1} VAT sales can be corrected here. Growth used: ${growthFor(c.id) == null ? '–' : pct(growthFor(c.id), 1)}.</p><div class="tw"><table><thead><tr><th>Quarter</th><th class="num">VAT sales ${y - 1}</th><th class="num">VAT ${y}</th><th class="num">HK to HK ${y}</th><th class="num">BL ${y}</th><th class="num">Total ${y}</th></tr></thead><tbody>
-        ${QS.map((q) => `<tr data-q="${q}"><td>${q}</td><td><input type="number" data-v26="${q}" value="${esc(vat26(c.id, q))}" style="min-width:120px"></td>${CHS.map((ch) => `<td class="num">${fmt(projQ(c.id, q, ch))}</td>`).join('')}<td class="num"><b>${fmt(CHS.reduce((a, ch) => a + projQ(c.id, q, ch), 0))}</b></td></tr>`).join('')}
+      h += `<div class="card"><h2>${esc(c.name)}, by quarter</h2><p class="sub">${y - 1} VAT sales can be corrected here. Growth used: ${growthFor(c.id) == null ? '–' : pct(growthFor(c.id), 1)}. AED, before VAT.</p><div class="tw"><table class="proj"><thead>
+        <tr><th rowspan="2">Quarter</th><th rowspan="2" class="num">VAT sales ${y - 1}</th>${grpHead}<th colspan="2" class="grp g-tot"><span>All invoices</span><small>All three together</small></th></tr>
+        <tr>${[...KINDS.map(([k]) => k), 'tot'].map((k) => `<th class="num sub g-${k}">Sales</th><th class="num sub g-${k}">Purchases</th>`).join('')}</tr></thead><tbody>
+        ${QS.map((q) => { const sv = CHS.map((ch) => projQ(c.id, q, ch)), all = sv.reduce((a, b) => a + b, 0);
+          return `<tr data-q="${q}"><td>${q}</td><td><input type="number" data-v26="${q}" value="${vat26(c.id, q) == null ? '' : r2(vat26(c.id, q))}" style="min-width:120px"></td>${sv.map((v) => `<td class="num sell">${fmt(v)}</td><td class="num buy">${fmt(v * m)}</td>`).join('')}<td class="num sell g-tot"><b>${fmt(all)}</b></td><td class="num buy g-tot"><b>${fmt(all * m)}</b></td></tr>`; }).join('')}
         </tbody></table></div></div>`;
     }
     return h;
