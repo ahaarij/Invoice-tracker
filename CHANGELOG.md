@@ -2,6 +2,10 @@
 
 The version on screen (sidebar, under the app name) is the one in `app/version.js`. Every release is tagged `vX.Y.Z` in git.
 
+## v2.7.0 – 23 Dec 2026
+- Week by week inside the quarter: how many purchase and sale invoices to make each week, with values and status.
+- Click a week to see only that week's invoices; each company's list is grouped by week.
+
 ## v2.6.0 – 23 Dec 2026
 - Products, quantities and rates from the invoice master (only its "P&S register" tab is read): for the four main
   companies, and for every group company that appears there as a supplier or buyer.

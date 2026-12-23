@@ -496,7 +496,7 @@
   function settledOf(invId, side) { return state.bankSettled.filter((s) => s.invId === invId && s.side === side).reduce((a, s) => a + (+s.amount || 0), 0); }
 
   // ================================================================ UI state
-  const ui = { openCo: '', vatFilter: 'all', bankFilter: 'group', invView: 'simple', ageSide: 'R', ageView: 'party', asOf: TODAY, tab: 'mapping', co: null, mapView: 'company', unlocked: {}, showFlags: false, projCo: null, period: 'Q1', ch: 'VAT', invCo: '', recFilter: 'open', bank: null, armed: null, showSettled: false };
+  const ui = { week: '', openCo: '', vatFilter: 'all', bankFilter: 'group', invView: 'simple', ageSide: 'R', ageView: 'party', asOf: TODAY, tab: 'mapping', co: null, mapView: 'company', unlocked: {}, showFlags: false, projCo: null, period: 'Q1', ch: 'VAT', invCo: '', recFilter: 'open', bank: null, armed: null, showSettled: false };
   const TABS = [['mapping', 'Buyer–supplier mapping', 'map'], ['projection', 'Projection', 'chart'], ['invoices', 'Invoice planning', 'doc'], ['recon', 'Reconciliation & credit', 'bank'], ['ageing', 'Ageing', 'clock'], ['vat', 'VAT registration', 'shield'], ['banks', 'Bank accounts', 'card']];
   const arm = (key) => { if (ui.armed === key) { ui.armed = null; return true; } ui.armed = key; render(); toast('Click again to confirm.'); setTimeout(() => { if (ui.armed === key) { ui.armed = null; render(); } }, 4000); return false; };
 
@@ -760,12 +760,28 @@
       });
       return L.sort((a, b) => a.d.localeCompare(b.d) || (a.buy === b.buy ? 0 : a.buy ? -1 : 1));
     };
-    const all = cos.map((c) => ({ c, L: linesOf(c.id) })), every = all.flatMap((x) => x.L);
+    const weeks = weeksOf(range), monday = (d) => addDays(d, -((new Date(d + 'T00:00:00Z').getUTCDay() + 6) % 7));
+    if (ui.week && !weeks.some(([w]) => w === ui.week)) ui.week = '';
+    const inWeek = (l) => !ui.week || monday(l.d) === ui.week;
+    const allW = cos.map((c) => ({ c, L: linesOf(c.id) })), everyW = allW.flatMap((x) => x.L);
+    const all = allW.map(({ c, L }) => ({ c, L: L.filter(inWeek) })), every = all.flatMap((x) => x.L);
     const nS = every.filter((l) => l.i.status === 'suggested').length;
     const tot = (L, buy) => L.filter((l) => l.buy === buy).reduce((a, l) => a + (+l.amt || 0), 0), cnt = (L, buy) => L.filter((l) => l.buy === buy).length;
     let h = `<div class="card"><div class="card-head"><div><h2>Invoices, ${periodLabel(ui.period)}</h2><p class="sub">Company by company: every purchase and every sale, from ${dLabel(range[0])}. Each line says who sends the invoice, who gets it, and how much (AED, including VAT). Grey lines are only a plan until confirmed. Product, quantity and rate fill in once the product list is loaded.</p></div>
       <div class="actions"><button class="btn pri" data-act="suggest-all">Make the plan</button><button class="btn ${ui.armed === 'confirm-simple' ? 'pri arm' : ''}" data-act="confirm-simple" ${nS ? '' : 'disabled'}>${I.check}${ui.armed === 'confirm-simple' ? 'Click again to confirm' : 'Confirm all'}</button><button class="btn danger ${ui.armed === 'clear-simple' ? 'arm' : ''}" data-act="clear-simple" ${nS ? '' : 'disabled'}>Clear plan</button><button class="btn" data-act="export-simple" ${every.length ? '' : 'disabled'}>${I.up}Export</button></div></div>
       <div class="figs simple"><div class="fig"><div class="l">Sales</div><div class="v">${cnt(every, false)}</div><div class="n">AED ${fmt(tot(every, false))}</div></div><div class="fig"><div class="l">Purchases</div><div class="v">${cnt(every, true)}</div><div class="n">AED ${fmt(tot(every, true))}</div></div><div class="fig"><div class="l">Sales target (before VAT)</div><div class="v">${fmtM(cos.reduce((a, c) => a + projFor(c.id, null, ui.period), 0))}</div><div class="n">from the Projection tab</div></div></div></div>`;
+    // week by week: what has to be made when
+    if (everyW.length) {
+      const thisWk = monday(TODAY);
+      h += `<div class="card"><div class="card-head"><div><h2>Week by week</h2><p class="sub">How many purchase and sale invoices to make each week${cos.length === 1 ? '' : ', all companies shown'}. Click a week to see only its invoices below.</p></div>${ui.week ? `<button class="btn sm" data-ui-set="week=">Show all weeks</button>` : ''}</div>
+        <div class="tw"><table class="weeks"><thead><tr><th>Week</th><th>Dates</th><th class="num">Purchases</th><th class="num">Purchase value</th><th class="num">Sales</th><th class="num">Sales value</th><th>Status</th></tr></thead><tbody>
+        ${weeks.map(([a, b], k) => { const W = everyW.filter((l) => monday(l.d) === a); const pu = W.filter((l) => l.buy), sa = W.filter((l) => !l.buy), open = W.filter((l) => l.i.status === 'suggested').length;
+          return `<tr class="wkrow ${ui.week === a ? 'sel' : ''} ${a === thisWk ? 'now' : ''}" data-ui-set="week=${ui.week === a ? '' : a}"><td><b>Week ${k + 1}</b>${a === thisWk ? ' <span class="badge b-acc">This week</span>' : ''}</td><td class="small">${dLabel(a < range[0] ? range[0] : a)} – ${dLabel(b > range[1] ? range[1] : b)}</td>
+            <td class="num">${pu.length || '–'}</td><td class="num">${pu.length ? fmt(pu.reduce((x, l) => x + (+l.amt || 0), 0)) : ''}</td><td class="num">${sa.length || '–'}</td><td class="num">${sa.length ? fmt(sa.reduce((x, l) => x + (+l.amt || 0), 0)) : ''}</td>
+            <td>${!W.length ? '<span class="muted small">Nothing</span>' : open ? `<span class="badge b-warn">${open} planned</span>` : `<span class="badge b-good">${I.check}All confirmed</span>`}</td></tr>`; }).join('')}
+        </tbody></table></div></div>`;
+      if (ui.week) h += `<div class="note">Showing <b>week of ${dLabel(ui.week)}</b> only. <a href="#" data-ui-set="week=">Show all weeks</a></div>`;
+    }
     all.forEach(({ c, L }) => {
       const open = one || ui.openCo === c.id;
       h += `<div class="card cosec" data-cid="${c.id}"><div class="cohead"><button class="cotoggle" data-ui-set="openCo=${open && !one ? '' : c.id}" aria-expanded="${open}"><span class="chev">${open ? '▾' : '▸'}</span><span class="nm">${esc(c.name)}</span></button>
@@ -774,7 +790,7 @@
       if (open) {
         if (!L.length) h += `<p class="empty-in">No invoices for ${esc(short(c.name))} in this period. Click <b>Make the plan</b>.</p>`;
         else h += `<div class="tw"><table class="simple"><thead><tr><th>Date</th><th>Type</th><th>Invoice from</th><th></th><th>Invoice to</th><th>Product</th><th class="num">Qty</th><th class="num">Rate</th><th class="num">Amount (AED)</th></tr></thead><tbody>
-          ${L.map((l) => `<tr class="${l.i.status === 'suggested' ? 'plan' : ''}"><td class="small">${dLabel(l.d)}</td><td><span class="badge ${l.buy ? 'b-n' : 'b-acc'}">${l.buy ? 'Purchase' : 'Sale'}</span></td><td><b>${esc(l.from)}</b></td><td class="arrow">→</td><td><b>${esc(l.to)}</b></td>
+          ${L.map((l, k) => `${k === 0 || monday(L[k - 1].d) !== monday(l.d) ? (() => { const W = L.filter((x) => monday(x.d) === monday(l.d)); return `<tr class="grp"><td colspan="9">Week of ${dLabel(monday(l.d))} <span class="muted" style="font-weight:400">· ${W.filter((x) => x.buy).length} purchases, ${W.filter((x) => !x.buy).length} sales</span></td></tr>`; })() : ''}<tr class="${l.i.status === 'suggested' ? 'plan' : ''}"><td class="small">${dLabel(l.d)}</td><td><span class="badge ${l.buy ? 'b-n' : 'b-acc'}">${l.buy ? 'Purchase' : 'Sale'}</span></td><td><b>${esc(l.from)}</b></td><td class="arrow">→</td><td><b>${esc(l.to)}</b></td>
             <td class="prod">${l.i.productId ? esc(l.i.product) : '<span class="muted">–</span>'}</td><td class="num">${l.i.productId && l.qty != null ? `${fmt(l.qty)} <span class="muted small">${esc(l.i.unit || '')}</span>` : '<span class="muted">–</span>'}</td><td class="num">${l.i.productId && l.rate != null ? fmt(l.rate, 2) : '<span class="muted">–</span>'}</td>
             <td class="num">${fmt(l.amt)}<span class="kind">${l.buy ? (l.i.costVat ? 'incl. VAT' : 'no VAT') : KIND[l.i.channel]}</span></td></tr>`).join('')}
           </tbody></table></div>`;
