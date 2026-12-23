@@ -219,11 +219,270 @@
     if ((m = s.match(/^(\d{1,2})[\s\-]([A-Za-z]{3})[A-Za-z]*[\s\-](\d{2,4})/))) { const mo = MN.findIndex((x) => x.toLowerCase() === m[2].toLowerCase()) + 1; if (mo) { const y = m[3].length === 2 ? '20' + m[3] : m[3]; return `${y}-${String(mo).padStart(2, '0')}-${m[1].padStart(2, '0')}`; } }
     return null;
   }
+  // every export: styled tables with a filter on every column, frozen header, dates and amounts formatted
   function exportXlsx(name, sheets) {
-    const wb = XLSX.utils.book_new();
-    sheets.forEach(([title, header, rows]) => XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([header, ...rows]), title.slice(0, 31)));
-    XLSX.writeFile(wb, `${name} ${TODAY}.xlsx`);
+    const B = XL.book(name), isD = (v) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v);
+    sheets.forEach(([title, header, rows]) => {
+      const types = header.map((_, c) => {
+        const vs = rows.map((r) => r[c]).filter((v) => v != null && v !== '');
+        if (!vs.length) return '';
+        if (vs.every(isD)) return 'd';
+        if (vs.every((v) => typeof v === 'number')) return vs.some((v) => !Number.isInteger(v)) ? 'm' : 'i';
+        return '';
+      });
+      const cols = header.map((h, c) => Math.min(48, Math.max(10, String(h).length * 0.9 + 4, ...rows.slice(0, 400).map((r) => (types[c] === 'd' ? 12 : String(r[c] == null ? '' : r[c]).length + 3)))));
+      xlTable(B, title, { title, sub: `${name}  |  exported ${dLabel(TODAY)}`, footer: name, cols, head: header, types, rows: rows.map((r) => header.map((_, c) => r[c])),
+        align: types.map((t) => (t === 'm' || t === 'i' ? 'r' : t === 'd' ? 'c' : '')), cellStyle: (c) => (c === 0 ? { color: XS.NAVY } : null) });
+    });
+    B.save(`${name} ${TODAY}.xlsx`);
   }
+  // ================================================================ styled Excel files
+  // SheetJS's free edition cannot save formatting, so styled workbooks are written here as plain SpreadsheetML in a
+  // zip (stored, not compressed). Every table gets a filter on all its columns, a frozen header and print setup.
+  const XL = (() => {
+    const crcT = new Uint32Array(256);
+    for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; crcT[n] = c >>> 0; }
+    const crc = (b) => { let c = 0xffffffff; for (let i = 0; i < b.length; i++) c = crcT[(c ^ b[i]) & 255] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
+    const u16 = (v) => [v & 255, (v >>> 8) & 255], u32 = (v) => [v & 255, (v >>> 8) & 255, (v >>> 16) & 255, (v >>> 24) & 255];
+    // deflate where the browser can (CompressionStream), else store
+    const deflate = async (d) => { try { return new Uint8Array(await new Response(new Blob([d]).stream().pipeThrough(new CompressionStream('deflate-raw'))).arrayBuffer()); } catch (e) { return null; } };
+    async function zip(files) {
+      const enc = new TextEncoder(), parts = [], cen = []; let off = 0;
+      for (const [name, text] of files) {
+        const nm = enc.encode(name), raw = enc.encode(text), c = crc(raw), z = typeof CompressionStream === 'function' ? await deflate(raw) : null, d = z || raw;
+        const head = [...u16(20), ...u16(0x0800), ...u16(z ? 8 : 0), ...u16(0), ...u16(0x21), ...u32(c), ...u32(d.length), ...u32(raw.length), ...u16(nm.length)];
+        const loc = new Uint8Array([...u32(0x04034b50), ...head, ...u16(0)]);
+        parts.push(loc, nm, d);
+        cen.push(new Uint8Array([...u32(0x02014b50), ...u16(20), ...head, ...u16(0), ...u16(0), ...u16(0), ...u16(0), ...u32(0), ...u32(off)]), nm);
+        off += loc.length + nm.length + d.length;
+      }
+      const cl = cen.reduce((a, b) => a + b.length, 0);
+      return new Blob([...parts, ...cen, new Uint8Array([...u32(0x06054b50), ...u16(0), ...u16(0), ...u16(files.length), ...u16(files.length), ...u32(cl), ...u32(off), ...u16(0)])],
+        { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+    }
+    const xesc = (v) => String(v).replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    const colL = (n) => { let s = ''; n++; while (n) { const m = (n - 1) % 26; s = String.fromCharCode(65 + m) + s; n = Math.floor((n - 1) / 26); } return s; };
+    const ref = (r, c) => colL(c) + (r + 1);
+    const serial = (d) => { const [y, m, dd] = d.split('-').map(Number); return (Date.UTC(y, m - 1, dd) - Date.UTC(1899, 11, 30)) / 86400000; };
+    const FONT = 'Calibri';
+    function book(title) {
+      const fonts = [`<font><sz val="10"/><color rgb="FF1F2937"/><name val="${FONT}"/><family val="2"/></font>`];
+      const fills = ['<fill><patternFill patternType="none"/></fill>', '<fill><patternFill patternType="gray125"/></fill>'];
+      const borders = ['<border><left/><right/><top/><bottom/><diagonal/></border>'], fmts = [], xfs = ['<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>'];
+      const idx = (arr, x) => { let i = arr.indexOf(x); if (i < 0) { arr.push(x); i = arr.length - 1; } return i; };
+      const cache = new Map(), sheets = [];
+      const style = (s) => {
+        if (!s) return 0; const k = JSON.stringify(s); if (cache.has(k)) return cache.get(k);
+        const f = idx(fonts, `<font>${s.b ? '<b/>' : ''}${s.i ? '<i/>' : ''}<sz val="${s.sz || 10}"/><color rgb="FF${s.color || '1F2937'}"/><name val="${FONT}"/><family val="2"/></font>`);
+        const fi = s.fill ? idx(fills, `<fill><patternFill patternType="solid"><fgColor rgb="FF${s.fill}"/><bgColor indexed="64"/></patternFill></fill>`) : 0;
+        const side = (n) => (s[n] ? `<${n} style="${s[n][0]}"><color rgb="FF${s[n][1]}"/></${n}>` : `<${n}/>`);
+        const bo = s.top || s.bottom || s.left || s.right ? idx(borders, `<border>${side('left')}${side('right')}${side('top')}${side('bottom')}<diagonal/></border>`) : 0;
+        const nf = !s.fmt ? 0 : ({ '#,##0': 3, '#,##0.00': 4, '0%': 9 })[s.fmt] || 164 + idx(fmts, s.fmt);
+        const al = `<alignment vertical="${s.v || 'center'}"${s.h ? ` horizontal="${s.h}"` : ''}${s.wrap ? ' wrapText="1"' : ''}${s.indent ? ` indent="${s.indent}"` : ''}/>`;
+        xfs.push(`<xf numFmtId="${nf}" fontId="${f}" fillId="${fi}" borderId="${bo}" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1">${al}</xf>`);
+        cache.set(k, xfs.length - 1); return xfs.length - 1;
+      };
+      function sheet(name, o = {}) {
+        const rows = new Map(), merges = [];
+        const row = (r) => { if (!rows.has(r)) rows.set(r, { cells: new Map() }); return rows.get(r); };
+        const sh = { name: name.replace(/[\\/?*[\]:]/g, ' ').slice(0, 31), o, rows, merges,
+          put(r, c, v, s) { row(r).cells.set(c, { v, s: style(s) }); return sh; },
+          ht(r, h) { row(r).ht = h; return sh; },
+          merge(r1, c1, r2, c2) { merges.push(`${ref(r1, c1)}:${ref(r2, c2)}`); return sh; } };
+        sheets.push(sh); return sh;
+      }
+      const cellXml = (r, c, x) => {
+        const a = ` r="${ref(r, c)}"${x.s ? ` s="${x.s}"` : ''}`, v = x.v;
+        if (v == null || v === '' || (typeof v === 'number' && !isFinite(v))) return `<c${a}/>`;
+        if (typeof v === 'object' && v.f) return `<c${a}><f>${xesc(v.f)}</f>${typeof v.v === 'number' && isFinite(v.v) ? `<v>${v.v}</v>` : ''}</c>`;
+        if (typeof v === 'object' && v.d) return `<c${a}><v>${serial(v.d)}</v></c>`;
+        if (typeof v === 'number') return `<c${a}><v>${v}</v></c>`;
+        return `<c${a} t="inlineStr"><is><t xml:space="preserve">${xesc(v)}</t></is></c>`;
+      };
+      const sheetXml = (sh, k) => {
+        const o = sh.o, rs = [...sh.rows.keys()].sort((a, b) => a - b);
+        let maxC = (o.cols || []).length - 1; sh.rows.forEach((r) => r.cells.forEach((_, c) => (maxC = Math.max(maxC, c))));
+        const fz = o.freeze ? `<pane${o.freeze[1] ? ` xSplit="${o.freeze[1]}"` : ''} ySplit="${o.freeze[0]}" topLeftCell="${ref(o.freeze[0], o.freeze[1] || 0)}" activePane="${o.freeze[1] ? 'bottomRight' : 'bottomLeft'}" state="frozen"/>` : '';
+        const foot = `&amp;L&amp;8${xesc(o.footer || title)}&amp;R&amp;8Page &amp;P of &amp;N`;
+        return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+<sheetPr>${o.tab ? `<tabColor rgb="FF${o.tab}"/>` : ''}<pageSetUpPr fitToPage="1"/></sheetPr><dimension ref="A1:${ref(Math.max(0, rs[rs.length - 1] || 0), Math.max(0, maxC))}"/>
+<sheetViews><sheetView workbookViewId="0" showGridLines="0"${k === 0 ? ' tabSelected="1"' : ''} zoomScale="${o.zoom || 110}">${fz}</sheetView></sheetViews>
+<sheetFormatPr defaultRowHeight="18" customHeight="1"/>
+${o.cols && o.cols.length ? `<cols>${o.cols.map((w, i) => `<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"/>`).join('')}</cols>` : ''}
+<sheetData>${rs.map((r) => { const R = sh.rows.get(r); return `<row r="${r + 1}"${R.ht ? ` ht="${R.ht}" customHeight="1"` : ''}>${[...R.cells.keys()].sort((a, b) => a - b).map((c) => cellXml(r, c, R.cells.get(c))).join('')}</row>`; }).join('')}</sheetData>
+${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<mergeCells count="${sh.merges.length}">${sh.merges.map((m) => `<mergeCell ref="${m}"/>`).join('')}</mergeCells>` : ''}
+<pageMargins left="0.4" right="0.4" top="0.55" bottom="0.6" header="0.3" footer="0.3"/><pageSetup paperSize="9" orientation="${o.portrait ? 'portrait' : 'landscape'}" fitToWidth="1" fitToHeight="0"/>
+<headerFooter><oddFooter>${foot}</oddFooter></headerFooter></worksheet>`;
+      };
+      async function save(file) {
+        const names = sheets.map((s) => `'${s.name.replace(/'/g, "''")}'`);
+        const dn = sheets.map((s, k) => (s.o.filter ? `<definedName name="_xlnm._FilterDatabase" localSheetId="${k}" hidden="1">${xesc(names[k])}!${s.o.filter.split(':').map((x) => x.replace(/([A-Z]+)(\d+)/, '$$$1$$$2')).join(':')}</definedName>` : '')
+          + (s.o.printRow != null ? `<definedName name="_xlnm.Print_Titles" localSheetId="${k}">${xesc(names[k])}!$${s.o.printRow + 1}:$${s.o.printRow + 1}</definedName>` : '')).join('');
+        const W = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"', X = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n';
+        const files = [
+          ['[Content_Types].xml', `${X}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>${sheets.map((_, k) => `<Override PartName="/xl/worksheets/sheet${k + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('')}<Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/></Types>`],
+          ['_rels/.rels', `${X}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/></Relationships>`],
+          ['docProps/core.xml', `${X}<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><dc:title>${xesc(title)}</dc:title><dc:creator>E-Invoicing Planner</dc:creator><dcterms:created xsi:type="dcterms:W3CDTF">${new Date().toISOString().slice(0, 19)}Z</dcterms:created></cp:coreProperties>`],
+          ['xl/workbook.xml', `${X}<workbook ${W} xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><bookViews><workbookView activeTab="0"/></bookViews><sheets>${sheets.map((s, k) => `<sheet name="${xesc(s.name)}" sheetId="${k + 1}" r:id="rId${k + 1}"/>`).join('')}</sheets>${dn ? `<definedNames>${dn}</definedNames>` : ''}<calcPr calcId="191029" fullCalcOnLoad="1"/></workbook>`],
+          ['xl/_rels/workbook.xml.rels', `${X}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${sheets.map((_, k) => `<Relationship Id="rId${k + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${k + 1}.xml"/>`).join('')}<Relationship Id="rId${sheets.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`],
+          ['xl/styles.xml', `${X}<styleSheet ${W}>${fmts.length ? `<numFmts count="${fmts.length}">${fmts.map((f, i) => `<numFmt numFmtId="${164 + i}" formatCode="${xesc(f)}"/>`).join('')}</numFmts>` : ''}<fonts count="${fonts.length}">${fonts.join('')}</fonts><fills count="${fills.length}">${fills.join('')}</fills><borders count="${borders.length}">${borders.join('')}</borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="${xfs.length}">${xfs.join('')}</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`],
+          ...sheets.map((s, k) => [`xl/worksheets/sheet${k + 1}.xml`, sheetXml(s, k)]),
+        ];
+        const url = URL.createObjectURL(await zip(files)), a = document.createElement('a');
+        a.href = url; a.download = file; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 4000);
+      }
+      return { style, sheet, save, ref, colL };
+    }
+    return { book, ref, colL };
+  })();
+
+  // house style for exported workbooks
+  const XS = (() => {
+    const NAVY = '1B2B48', GOLD = 'B08D57', MUTED = '6B7280', LINE = 'DADFE6', BAND = 'F5F7FA', TINT = 'EDF1F7';
+    const cell = (band, x = {}) => Object.assign({ bottom: ['hair', LINE] }, band ? { fill: BAND } : {}, x);
+    return { NAVY, GOLD, MUTED, LINE, BAND, TINT, GREEN: '1E7B4F', AMBER: 'A15C00', cell,
+      title: { b: 1, sz: 20, color: NAVY }, sub: { sz: 10, color: MUTED }, small: { sz: 9, color: MUTED, i: 1 },
+      rule: { bottom: ['medium', GOLD] },
+      head: (h) => ({ b: 1, color: 'FFFFFF', fill: NAVY, wrap: 1, h: h || 'left', bottom: ['medium', GOLD] }),
+      total: (x = {}) => Object.assign({ b: 1, fill: TINT, color: NAVY, top: ['thin', NAVY], bottom: ['double', NAVY] }, x),
+      DATE: 'dd mmm yyyy', MONEY: '#,##0.00', INT: '#,##0' };
+  })();
+  // a titled table with a filter on every column: title, subtitle, header row (frozen), rows, optional total row
+  function xlTable(B, name, o) {
+    const sh = B.sheet(name, { tab: o.tab || XS.GOLD, cols: o.cols, footer: o.footer, portrait: o.portrait });
+    sh.put(0, 0, o.title, XS.title).ht(0, 34);
+    sh.put(1, 0, o.sub || '', XS.sub).ht(1, 18);
+    for (let c = 0; c < o.head.length; c++) sh.put(2, c, null, XS.rule);
+    sh.ht(2, 6);
+    const H = 3;
+    o.head.forEach((h, c) => sh.put(H, c, h, XS.head(o.align && o.align[c] === 'r' ? 'right' : o.align && o.align[c] === 'c' ? 'center' : 'left')));
+    sh.ht(H, o.headHt || 32);
+    o.rows.forEach((r, k) => {
+      const band = k % 2 === 1, extra = o.rowStyle ? o.rowStyle(k, r) : null;
+      r.forEach((v, c) => {
+        const t = o.types ? o.types[c] : '', x = {};
+        if (t === 'd') x.fmt = XS.DATE; if (t === 'm') x.fmt = XS.MONEY; if (t === 'i') x.fmt = XS.INT; if (t === 'p') x.fmt = '0%';
+        if (t === 'd' || t === 'c') x.h = 'center'; if (t === 'm' || t === 'i' || t === 'p') x.h = 'right';
+        if (o.cellStyle) Object.assign(x, o.cellStyle(c, v, r, k) || {});
+        if (extra) Object.assign(x, extra);
+        sh.put(H + 1 + k, c, t === 'd' && v ? { d: v } : v, XS.cell(band, x));
+      });
+    });
+    const last = H + o.rows.length;
+    if (o.total) {
+      const T = last + 1;
+      o.head.forEach((_, c) => {
+        const t = o.types ? o.types[c] : '', col = XL.colL(c);
+        let v = null;
+        if (c === 0) v = o.total.label || 'Total';
+        else if (o.total.sum && o.total.sum.includes(c)) v = { f: `SUBTOTAL(109,${col}${H + 2}:${col}${last + 1})`, v: o.rows.reduce((a, r) => a + (+r[c] || 0), 0) };
+        else if (o.total.count === c) v = { f: `SUBTOTAL(103,${col}${H + 2}:${col}${last + 1})`, v: o.rows.length };
+        else if (o.total.f && o.total.f[c]) v = o.total.f[c](T + 1);
+        sh.put(T, c, v, XS.total({ fmt: o.total.count === c ? '#,##0" rows"' : t === 'm' ? XS.MONEY : t === 'i' ? XS.INT : t === 'p' ? '0%' : undefined, h: c === 0 ? 'left' : 'right' }));
+      });
+      sh.ht(T, 22);
+    }
+    sh.o.filter = `${XL.ref(H, 0)}:${XL.ref(Math.max(last, H + 1), o.head.length - 1)}`;
+    sh.o.freeze = [H + 1, o.freezeCol || 0];
+    sh.o.printRow = H;
+    return sh;
+  }
+  // invoice workbook: Summary, Invoices (from → to, as on screen), Invoice detail, By week
+  function exportInvoiceBook() {
+    const range = periodRange(ui.period), cosL = scopeCos(), cos = new Set(cosL.map((c) => c.id)), label = periodLabel(ui.period), m = 1 - (+state.plannerSettings.margin || 0);
+    const KIND = { VAT: 'VAT invoice', BL: 'Export (BL)', HK: 'HK to HK' }, scope = cosL.length === 1 ? cosL[0].name : `${cosL.length} companies`;
+    const span = `${dLabel(range[0])} – ${dLabel(range[1])}`, made = `Prepared ${dLabel(TODAY)} by E-Invoicing Planner v${window.APP_VERSION || ''}`;
+    const lines = [];
+    state.invPlan.forEach((i) => {
+      if (!cos.has(i.co)) return;
+      if (i.supplier && i.purchaseDate && inRange(i.purchaseDate, range)) lines.push({ i, d: i.purchaseDate, buy: true, from: i.supplier, to: coName(i.co), rate: i.rate != null && i.rate !== '' ? r2(i.rate * m) : null, net: +i.costNet || 0, vat: +i.costVat || 0, amt: +i.costGross || 0, basis: i.costVat ? 'Purchase incl. VAT' : 'Purchase, no VAT' });
+      if (inRange(i.date, range)) lines.push({ i, d: i.date, buy: false, from: coName(i.co), to: i.buyer, rate: i.rate, net: +i.net || 0, vat: +i.vat || 0, amt: +i.gross || 0, basis: KIND[i.channel] });
+    });
+    lines.sort((a, b) => coName(a.i.co).localeCompare(coName(b.i.co)) || a.d.localeCompare(b.d) || (a.buy === b.buy ? 0 : a.buy ? -1 : 1));
+    const sales = state.invPlan.filter((i) => cos.has(i.co) && inRange(i.date, range)).sort((a, b) => coName(a.co).localeCompare(coName(b.co)) || a.date.localeCompare(b.date));
+    const target = (c) => (!state.vatReg.length || vatOk(c.name) ? projFor(c.id, null, ui.period) || 0 : 0);
+    const B = XL.book(`Invoice plan, ${label}`), st = (s) => ({ Confirmed: { b: 1, color: XS.GREEN }, Planned: { color: XS.AMBER, i: 1 } })[s];
+    const status = (i) => (i.status === 'confirmed' ? 'Confirmed' : 'Planned');
+
+    // ---- Summary: headline figures, then one row per company
+    const per = cosL.map((c) => {
+      const L = lines.filter((l) => l.i.co === c.id), P = L.filter((l) => l.buy), Sx = L.filter((l) => !l.buy), t = target(c), net = Sx.reduce((a, l) => a + l.net, 0);
+      return [c.name, P.length, r2(P.reduce((a, l) => a + l.amt, 0)), Sx.length, r2(Sx.reduce((a, l) => a + l.amt, 0)), r2(net), r2(t), t ? net / t : null, Sx.filter((l) => l.i.status === 'confirmed').length, Sx.filter((l) => l.i.status !== 'confirmed').length];
+    }).filter((r) => r[1] || r[3] || r[6]);
+    const sum = (k) => per.reduce((a, r) => a + (+r[k] || 0), 0);
+    const sh = B.sheet('Summary', { tab: XS.NAVY, cols: [58, 12, 20, 12, 20, 20, 20, 12, 12, 12], footer: `Invoice plan, ${label}`, zoom: 110 });
+    sh.put(0, 0, 'Invoice plan', XS.title).ht(0, 38);
+    sh.put(1, 0, `${label}, ${span}  |  ${scope}`, { sz: 11, color: XS.NAVY });
+    sh.put(2, 0, made, XS.small);
+    for (let c = 0; c < 10; c++) sh.put(3, c, null, XS.rule); sh.ht(3, 6);
+    // headline tiles
+    const tiles = [[0, 0, 'Sales (AED, before VAT)', sum(5), XS.INT], [1, 2, 'Purchases (AED, incl. VAT)', sum(2), XS.INT], [3, 4, 'Sales (AED, incl. VAT)', sum(4), XS.INT], [5, 6, 'Projection (AED, before VAT)', sum(6), XS.INT], [7, 9, 'Of projection covered', sum(6) ? sum(5) / sum(6) : 0, '0%']];
+    tiles.forEach(([a, b, l, v, f]) => {
+      for (let c = a; c <= b; c++) { sh.put(5, c, null, { fill: XS.TINT, top: ['medium', XS.NAVY] }); sh.put(6, c, null, { fill: XS.TINT }); sh.put(7, c, null, { fill: XS.TINT }); }
+      sh.put(5, a, l, { fill: XS.TINT, top: ['medium', XS.NAVY], sz: 9, color: XS.MUTED, indent: 1, v: 'bottom' });
+      sh.put(6, a, v, { fill: XS.TINT, b: 1, sz: 16, color: XS.NAVY, fmt: f, h: 'left', indent: 1 });
+      if (b > a) { sh.merge(5, a, 5, b); sh.merge(6, a, 6, b); sh.merge(7, a, 7, b); }
+    });
+    sh.put(7, 0, `${sum(1)} purchases and ${sum(3)} sales`, { fill: XS.TINT, sz: 9, color: XS.MUTED, indent: 1, v: 'top' });
+    sh.put(7, 7, `${sum(8)} confirmed, ${sum(9)} planned`, { fill: XS.TINT, sz: 9, color: XS.MUTED, indent: 1, v: 'top' });
+    sh.ht(5, 22).ht(6, 30).ht(7, 20);
+    sh.put(9, 0, 'By company', { b: 1, sz: 13, color: XS.NAVY }).ht(9, 26);
+    const H = 10, hd = ['Company', 'Purchases', 'Purchase value (AED, incl. VAT)', 'Sales', 'Sales value (AED, incl. VAT)', 'Sales (AED, before VAT)', 'Projection (AED, before VAT)', 'Covered', 'Confirmed sales', 'Planned sales'];
+    const ty = ['', 'i', 'm', 'i', 'm', 'm', 'm', 'p', 'i', 'i'];
+    hd.forEach((h, c) => sh.put(H, c, h, XS.head(c ? 'right' : 'left'))); sh.ht(H, 34);
+    per.forEach((r, k) => r.forEach((v, c) => sh.put(H + 1 + k, c, v, XS.cell(k % 2, { fmt: ty[c] === 'm' ? XS.MONEY : ty[c] === 'i' ? XS.INT : ty[c] === 'p' ? '0%' : undefined, h: c ? 'right' : 'left', b: c === 0 ? 1 : 0, color: c === 0 ? XS.NAVY : c === 7 && v != null && v < 0.995 ? XS.AMBER : undefined }))));
+    const L1 = H + 1 + per.length, a1 = H + 2;
+    hd.forEach((_, c) => {
+      const col = XL.colL(c), f = c === 0 ? 'Total' : c === 7 ? { f: `IF(G${L1 + 1}=0,"",F${L1 + 1}/G${L1 + 1})`, v: sum(6) ? sum(5) / sum(6) : 0 } : { f: `SUBTOTAL(109,${col}${a1}:${col}${L1})`, v: sum(c) };
+      sh.put(L1, c, f, XS.total({ fmt: ty[c] === 'm' ? XS.MONEY : ty[c] === 'i' ? XS.INT : ty[c] === 'p' ? '0%' : undefined, h: c ? 'right' : 'left' }));
+    });
+    sh.ht(L1, 22);
+    sh.o.filter = `A${H + 1}:${XL.colL(hd.length - 1)}${Math.max(L1, H + 2)}`; sh.o.freeze = [H + 1, 0]; sh.o.printRow = H;
+
+    // ---- Invoices: every purchase and sale, from → to
+    const wk = (d) => addDays(d, -((new Date(d + 'T00:00:00Z').getUTCDay() + 6) % 7));
+    let prevCo = null;
+    xlTable(B, 'Invoices', { title: 'Invoices', sub: `${label}, ${span}  |  ${scope}  |  purchases and sales, as they are to be raised`, footer: `Invoices, ${label}`, freezeCol: 0,
+      cols: [13, 13, 44, 11, 44, 44, 40, 11, 8, 15, 17, 15, 18, 18, 12, 14],
+      head: ['Week of', 'Date', 'Company', 'Type', 'Invoice from', 'Invoice to', 'Product', 'Qty', 'Unit', 'Rate (AED)', 'Before VAT (AED)', 'VAT (AED)', 'Amount (AED)', 'Kind', 'Status', 'Invoice no'],
+      align: ['c', 'c', '', 'c', '', '', '', 'r', 'c', 'r', 'r', 'r', 'r', '', 'c', ''],
+      types: ['d', 'd', '', 'c', '', '', '', 'i', 'c', 'm', 'm', 'm', 'm', '', 'c', ''],
+      rows: lines.map((l) => [wk(l.d), l.d, coName(l.i.co), l.buy ? 'Purchase' : 'Sale', l.from, l.to, l.i.product || '', l.i.productId && l.i.qty != null ? +l.i.qty : '', l.i.productId ? l.i.unit || '' : '', l.i.productId && l.rate != null ? +l.rate : '', r2(l.net), r2(l.vat), r2(l.amt), l.basis, status(l.i), l.buy ? '' : l.i.invNo || '']),
+      rowStyle: (k, r) => { const top = prevCo !== null && prevCo !== r[2] ? { top: ['thin', XS.NAVY] } : null; prevCo = r[2]; return top; },
+      cellStyle: (c, v) => (c === 3 ? (v === 'Sale' ? { b: 1, color: XS.NAVY } : { color: XS.MUTED }) : c === 14 ? st(v) : c === 12 ? { b: 1 } : c === 2 ? { color: XS.NAVY } : c === 7 || c === 8 || c === 13 ? { color: XS.MUTED } : null),
+      total: { label: 'Total, rows shown', count: 3, sum: [10, 11, 12] } });
+
+    // ---- Invoice detail: one row per invoice with both sides, credit and cash dates
+    xlTable(B, 'Invoice detail', { title: 'Invoice detail', sub: `${label}, ${span}  |  ${scope}  |  one row per invoice: sale, its purchase, collection and payment dates`, footer: `Invoice detail, ${label}`, freezeCol: 1,
+      cols: [12, 44, 13, 16, 13, 44, 44, 40, 8, 11, 15, 17, 15, 17, 10, 13, 13, 17, 15, 17, 13],
+      head: ['Status', 'Company', 'Kind', 'Invoice no', 'Sale date', 'Buyer', 'Supplier', 'Product', 'Unit', 'Qty', 'Rate (AED)', 'Sale before VAT', 'Sale VAT', 'Sale amount', 'Credit days', 'Collect by', 'Purchase date', 'Purchase before VAT', 'Purchase VAT', 'Purchase amount', 'Pay by'],
+      align: ['c', '', '', '', 'c', '', '', '', 'c', 'r', 'r', 'r', 'r', 'r', 'r', 'c', 'c', 'r', 'r', 'r', 'c'],
+      types: ['c', '', '', '', 'd', '', '', '', 'c', 'i', 'm', 'm', 'm', 'm', 'i', 'd', 'd', 'm', 'm', 'm', 'd'],
+      rows: sales.map((i) => [status(i), coName(i.co), KIND[i.channel], i.invNo || '', i.date, i.buyer, i.supplier || '', i.product || '', i.productId ? i.unit || '' : '', i.productId && i.qty != null ? +i.qty : '', i.productId && i.rate != null && i.rate !== '' ? +i.rate : '', r2(+i.net || 0), r2(+i.vat || 0), r2(+i.gross || 0), +i.creditDays || '', i.collectBy || '', i.purchaseDate || '', r2(+i.costNet || 0), r2(+i.costVat || 0), r2(+i.costGross || 0), i.payBy || '']),
+      cellStyle: (c, v) => (c === 0 ? st(v) : c === 1 ? { color: XS.NAVY } : c === 13 || c === 19 ? { b: 1 } : c === 2 || c === 8 ? { color: XS.MUTED } : null),
+      total: { label: 'Total, rows shown', count: 3, sum: [11, 12, 13, 17, 18, 19] } });
+
+    // ---- By week
+    const weeks = weeksOf(range), wT = weeks.map(() => 0);
+    cosL.forEach((c) => { if (state.vatReg.length && !vatOk(c.name)) return; weeklySalesTargets(c.id, ui.period).forEach((v, k) => (wT[k] += v)); });
+    const wrows = weeks.map(([a, b], k) => {
+      const W = lines.filter((l) => l.d >= a && l.d <= b), P = W.filter((l) => l.buy), Sx = W.filter((l) => !l.buy), net = Sx.reduce((x, l) => x + l.net, 0);
+      return [`Week ${k + 1}`, a < range[0] ? range[0] : a, b > range[1] ? range[1] : b, P.length, r2(P.reduce((x, l) => x + l.amt, 0)), Sx.length, r2(Sx.reduce((x, l) => x + l.amt, 0)), r2(net), r2(wT[k]), wT[k] ? net / wT[k] : null, W.filter((l) => l.i.status !== 'confirmed').length];
+    });
+    xlTable(B, 'By week', { title: 'Week by week', sub: `${label}, ${span}  |  ${scope}  |  what to raise each week against the weekly sales target`, footer: `Week by week, ${label}`, portrait: false,
+      cols: [12, 14, 14, 12, 20, 12, 20, 20, 20, 12, 14],
+      head: ['Week', 'From', 'To', 'Purchases', 'Purchase value (AED, incl. VAT)', 'Sales', 'Sales value (AED, incl. VAT)', 'Sales (AED, before VAT)', 'Sales target (AED, before VAT)', 'Of target', 'Still planned'],
+      align: ['', 'c', 'c', 'r', 'r', 'r', 'r', 'r', 'r', 'r', 'r'],
+      types: ['', 'd', 'd', 'i', 'm', 'i', 'm', 'm', 'm', 'p', 'i'],
+      rows: wrows,
+      cellStyle: (c, v) => (c === 0 ? { b: 1, color: XS.NAVY } : c === 9 && v != null ? { color: v >= 0.995 ? XS.GREEN : XS.AMBER, b: 1 } : c === 8 ? { b: 1 } : null),
+      total: { label: 'Total', sum: [3, 4, 5, 6, 7, 8, 10], f: { 9: (R) => ({ f: `IF(I${R}=0,"",H${R}/I${R})`, v: 0 }) } } });
+
+    B.save(`Invoice plan ${label} ${TODAY}.xlsx`);
+    toast(`Exported: ${lines.length} invoice lines, ${sales.length} invoices.`);
+  }
+
   function findCompany(text) {
     const k = ekey(text); if (!k) return null;
     const sq = (x) => x.replace(/\bAND\b/g, '').replace(/\s+/g, ''), kq = sq(k);   // "A B C" = "ABC", "& Recycling" = "Recycling"
@@ -1012,7 +1271,7 @@
     h += `<div class="toolbar"><div class="seg">${[['all', 'All'], ['no', 'Not allocated'], ['group', 'Group companies'], ['used', 'Used in the mapping']].map(([k, l]) => `<button data-ui-set="vatFilter=${k}" class="${ui.vatFilter === k ? 'on' : ''}">${l}</button>`).join('')}</div></div>`;
     const list = rows.filter((r) => ui.vatFilter === 'no' ? r.vat !== 'YES' : ui.vatFilter === 'group' ? r.group : ui.vatFilter === 'used' ? r.uses > 0 : true);
     h += `<div class="card"><div class="tw"><table><thead><tr><th>UAE company</th><th>VAT registered</th><th>CT registered</th><th>Group company</th><th class="num">Used by</th><th>Invoice allocation</th><th>Remarks (master data)</th></tr></thead><tbody>
-      ${list.map((r) => `<tr data-vk="${esc(r.name)}"><td>${esc(r.name)}</td><td><select data-vat="vat">${['YES', 'NO', ''].map((x) => `<option value="${x}" ${r.vat === x ? 'selected' : ''}>${YN(x)}</option>`).join('')}</select></td><td>${YN(r.ct)}</td><td>${r.group ? '<span class="badge b-acc">Group</span>' : ''}</td><td class="num">${r.uses || ''}</td>
+      ${list.map((r) => `<tr data-vk="${esc(r.name)}"><td>${esc(r.name)}</td><td><select data-vat="vat">${['YES', 'NO', ''].map((x) => `<option value="${x}" ${r.vat === x ? 'selected' : ''}>${YN(x)}</option>`).join('')}</select></td><td><select data-vat="ct" aria-label="CT registered">${['YES', 'NO', ''].map((x) => `<option value="${x}" ${r.ct === x ? 'selected' : ''}>${YN(x)}</option>`).join('')}</select></td><td>${r.group ? '<span class="badge b-acc">Group</span>' : ''}</td><td class="num">${r.uses || ''}</td>
         <td>${r.vat === 'YES' ? `<span class="badge b-good">${I.check}Allocated</span>` : `<span class="badge b-bad">Not allocated</span>`}</td><td class="wrap small muted">${esc(r.listed ? r.remarks : 'Not in the UAE master data')}</td></tr>`).join('') || '<tr><td colspan="7" class="muted">Nothing to show.</td></tr>'}
       </tbody></table></div></div>`;
     return h;
@@ -1333,12 +1592,7 @@
       },
       'confirm-simple'() { const range = periodRange(ui.period), cos = new Set(scopeCos().map((c) => c.id)); const l = state.invPlan.filter((i) => i.status === 'suggested' && cos.has(i.co) && inRange(i.date, range)); if (!arm('confirm-simple')) return; l.forEach((i) => (i.status = 'confirmed')); save(); render(); toast(`${l.length} invoices confirmed.`); },
       'clear-simple'() { if (!arm('clear-simple')) return; const range = periodRange(ui.period), cos = new Set(scopeCos().map((c) => c.id)); state.invPlan = state.invPlan.filter((i) => !(i.status === 'suggested' && cos.has(i.co) && inRange(i.date, range))); save(); render(); },
-      'export-simple'() {
-        const range = periodRange(ui.period), cos = new Set(scopeCos().map((c) => c.id)), rows = [];
-        state.invPlan.forEach((i) => { if (!cos.has(i.co)) return; if (i.supplier && inRange(i.purchaseDate || '', range)) rows.push([coName(i.co), i.purchaseDate, 'Purchase', i.supplier, coName(i.co), i.productId ? i.product : '', i.productId ? i.qty : '', '', r2(i.costGross), i.status]); if (inRange(i.date, range)) rows.push([coName(i.co), i.date, 'Sale – ' + CH[i.channel], coName(i.co), i.buyer, i.productId ? i.product : '', i.productId ? i.qty : '', i.productId ? i.rate : '', r2(i.gross), i.status]); });
-        rows.sort((a, b) => a[0].localeCompare(b[0]) || a[1].localeCompare(b[1]));
-        exportXlsx(`Invoices ${periodLabel(ui.period)}`, [['Invoices', ['Company', 'Date', 'Type', 'Invoice from', 'Invoice to', 'Product', 'Qty', 'Rate', 'Amount (AED, incl. VAT)', 'Status'], rows]]);
-      }, 'import-vat-reg': importVatReg,
+      'export-simple'() { exportInvoiceBook(); }, 'import-vat-reg': importVatReg,
       async 'import-banks'() { const file = await pickFile('.xlsx,.xls,.csv'); if (!file) return; const n = readBanks(await readSheets(file)); save(); render(); toast(n ? `Bank details loaded for ${n} companies.` : 'No filled-in rows found (needs Company and Active bank account columns).'); },
       'export-vat-reg'() { exportXlsx('VAT registration', [['VAT registration', ['UAE company', 'VAT registered', 'CT registered', 'Group company', 'Used by (group companies)', 'Invoice allocation', 'Remarks'], vatRows().map((r) => [r.name, YN(r.vat), YN(r.ct), r.group ? 'Yes' : '', r.uses || '', r.vat === 'YES' ? 'Allocated' : 'Not allocated', r.listed ? r.remarks : 'Not in the UAE master data'])]]); },
       'export-banks'() { const S = { ok: 'Complete', need: 'Details needed', none: 'No active account', ask: 'To confirm' }; exportXlsx('Bank accounts', [['Bank Accounts', ['Company', 'Group company', 'Active bank account (Yes/No)', ...BF.map(([, l]) => l), 'Details status'], bankRows().map((r) => [r.name, r.group ? 'Yes' : '', r.b.active || '', ...BF.map(([f]) => r.b[f] || (f === 'currency' ? 'AED' : '')), S[r.st]])]]); },
@@ -1411,12 +1665,7 @@
         const i = { id: uid(), manual: true, co: ui.invCo, channel: ui.ch, status: 'suggested', date: d, invNo: '', buyer: el.buyers[0] || '', supplier: el.suppliers[0] || '', productId: '', product: '', qty: null, rate: null, net: 0, creditDays: creditFor(ui.invCo, 'B', el.buyers[0]), purchaseCredit: creditFor(ui.invCo, 'S', el.suppliers[0]), note: '' };
         state.invPlan.push(priceInvoice(i)); schedule(i); save(); render();
       },
-      'export-inv'() {
-        const range = periodRange(ui.period), cos = new Set(scopeCos().map((c) => c.id));
-        const l = state.invPlan.filter((i) => cos.has(i.co) && inRange(i.date, range)).sort((a, b) => a.channel.localeCompare(b.channel) || a.date.localeCompare(b.date));
-        exportXlsx(`Invoice plan ${periodLabel(ui.period)}`, [['Invoices', ['Status', 'Channel', 'Date', 'Invoice no', 'Company', 'Buyer', 'Supplier', 'Product', 'Unit', 'Qty', 'Rate', 'Net', 'VAT', 'Gross', 'Credit days', 'Collect by', 'Purchase net', 'Purchase gross', 'Pay by'],
-          l.map((i) => [i.status, CH[i.channel], i.date, i.invNo, coName(i.co), i.buyer, i.supplier, i.product, i.unit, i.qty, i.rate, i.net, i.vat, i.gross, i.creditDays, addDays(i.date, i.creditDays), i.costNet, i.costGross, i.supplier ? addDays(i.date, i.purchaseCredit) : ''])]]);
-      },
+      'export-inv'() { exportInvoiceBook(); },
       settle() {
         const g = (k) => tr.querySelector(`[data-st="${k}"]`).value, amount = num(g('amount')), date = g('date');
         if (!amount || !date) { toast('Enter the date and amount.'); return; }
@@ -1437,7 +1686,7 @@
     if (d.m) { const m = state.partyMap.find((x) => x.id === tr.dataset.id); m[d.m] = d.m === 'creditDays' ? num(t.value) : t.value.trim(); if (d.m === 'region' && !m.country) m.country = t.value === 'UAE' ? 'UAE' : t.value === 'HK' ? 'Hong Kong' : ''; save(); render(); return; }
     if (d.p) { const p = state.productList.find((x) => x.id === tr.dataset.pid); p[d.p] = d.p === 'rate' ? num(t.value) : t.value; save(); return; }
     if (d.s) { let v = num(t.value); if (v == null) return; if (d.pct) v = v / 100; state.plannerSettings[d.s] = d.s === 'year' ? Math.round(v) : v; if (d.s === 'leadDays' || d.s === 'cashGap') { state.invPlan.filter((i) => i.status === 'suggested').forEach(schedule); state.groupCos.forEach((c) => respace(c.id)); } save(); render(); return; }
-    if (d.vat) { const nm = t.closest('tr').dataset.vk; let v = vatRec(nm); if (!v) { v = { id: uid(), name: nm, vat: '', ct: '', remarks: 'Added in the app' }; state.vatReg.push(v); } v.vat = t.value; save(); render(); return; }
+    if (d.vat) { const nm = t.closest('tr').dataset.vk; let v = vatRec(nm); if (!v) { v = { id: uid(), name: nm, vat: '', ct: '', remarks: 'Added in the app' }; state.vatReg.push(v); } v[d.vat === 'ct' ? 'ct' : 'vat'] = t.value; save(); render(); return; }
     if (d.b) { const nm = t.closest('tr').dataset.bk; let b = bankRec(nm); if (!b) { b = { id: uid(), name: nm }; state.bankAccts.push(b); } b[d.b] = d.b === 'iban' ? t.value.replace(/\s+/g, '').toUpperCase() : t.value.trim(); save(); render(); return; }
     if (d.mix) { state.plannerSettings.mix[d.mix] = num(t.value) || 0; save(); render(); return; }
     if (d.cmix) { const P = pc(ui.projCo); P.mix[d.cmix] = num(t.value); save(); render(); return; }

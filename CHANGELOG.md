@@ -2,6 +2,14 @@
 
 The version on screen (sidebar, under the app name) is the one in `app/version.js`. Every release is tagged `vX.Y.Z` in git.
 
+## v2.11.0 – 23 Dec 2026
+- New invoice export (both Export buttons in Invoice planning): a formatted workbook with Summary (headline figures and
+  a by-company table against the projection), Invoices (every purchase and sale, from → to), Invoice detail (one row per
+  invoice with credit, collection and payment dates) and By week (against the weekly sales targets).
+- Every exported tab, in every export, has a filter on every column, a frozen header row that repeats when printed,
+  real dates and amounts, and totals that follow the filter.
+- VAT registration: CT registered can be edited, like VAT registered.
+
 ## v2.10.0 – 23 Dec 2026
 - Confirmed invoices can be deleted (Delete, then Click again), in the simple list and the detailed list. Its amount
   goes back into the plan as one planned invoice for the same amount, later in the same quarter, with another buyer,
