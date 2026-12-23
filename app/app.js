@@ -417,8 +417,22 @@
   function useCount(coId, ch, range, field) {
     const c = new Map(); state.invPlan.forEach((i) => { if (i.co === coId && i.channel === ch && inRange(i.date, range) && i[field]) c.set(ekey(i[field]), (c.get(ekey(i[field])) || 0) + 1); }); return c;
   }
+  function saleDays(range) {
+    const lead = Math.max(0, +state.plannerSettings.leadDays || 0);
+    return businessDays(...range).filter((d) => bizAdd(d, -lead) >= range[0]);
+  }
+  // minimum invoice value per company (net of VAT); sales are sized so the purchase behind them is above it too
+  const minInv = (coId) => { const c = coById(coId); return c && +c.minInv > 0 ? +c.minInv : 0; };
+  const minSale = (coId) => { const m = minInv(coId); return m ? m / Math.max(0.01, 1 - (+state.plannerSettings.margin || 0)) : 0; };
   function planRange(p) { const r = periodRange(p); return [r[0] < TODAY && TODAY <= r[1] ? TODAY : r[0], r[1]]; }
   // propose invoices to close the gap between the projection and what is already raised or proposed
+  function replanCompany(coId) {
+    const qs = new Set(state.invPlan.filter((i) => i.co === coId && i.status === 'suggested').map((i) => 'Q' + Math.ceil(+i.date.slice(5, 7) / 3)));
+    if (!qs.size) return 0;
+    state.invPlan = state.invPlan.filter((i) => !(i.co === coId && i.status === 'suggested'));
+    let n = 0; qs.forEach((q) => CHS.forEach((ch) => (n += suggest(coId, ch, q).n)));
+    return n;
+  }
   function suggest(coId, ch, p) {
     const range = periodRange(p), target = projFor(coId, ch, p);
     const have = state.invPlan.filter((i) => i.co === coId && i.channel === ch && inRange(i.date, range)).reduce((s, i) => s + (+i.net || 0), 0);
@@ -429,20 +443,24 @@
     const el = eligible(coId, ch);
     if (!el.buyers.length) return { n: 0, why: `no ${ch === 'VAT' ? 'VAT-registered UAE' : ch === 'BL' ? 'overseas' : 'HK'} buyers in the mapping` };
     if (ch !== 'HK' && !el.suppliers.length) return { n: 0, why: 'no VAT-registered UAE suppliers in the mapping' };
-    const avg = +state.plannerSettings.avgInvoice[ch] || 500000, n = Math.max(1, Math.round(gap / avg)), sp = +state.plannerSettings.spread || 0;
-    const w = Array.from({ length: n }, () => 1 - sp + Math.random() * 2 * sp), ws = w.reduce((a, b) => a + b, 0);
+    const avg = +state.plannerSettings.avgInvoice[ch] || 500000, sp = +state.plannerSettings.spread || 0, mn = minSale(coId);
+    const n = mn ? Math.min(Math.max(1, Math.round(gap / Math.max(avg, mn))), Math.floor(gap / mn)) : Math.max(1, Math.round(gap / avg));
+    if (n < 1) return { n: 0, why: `what is left (${fmt(gap)}) is below the minimum invoice` };
+    // each invoice gets the minimum, the rest is shared out at random (± size variation)
+    const w = Array.from({ length: n }, () => 1 - sp + Math.random() * 2 * sp), ws = w.reduce((a, b) => a + b, 0), extra = gap - n * mn;
     const bu = useCount(coId, ch, range, 'buyer'), su = useCount(coId, ch, range, 'supplier');
     const buyers = [...el.buyers].sort((a, b) => (bu.get(ekey(a)) || 0) - (bu.get(ekey(b)) || 0) || Math.random() - 0.5);
     const sups = [...el.suppliers].sort((a, b) => (su.get(ekey(a)) || 0) - (su.get(ekey(b)) || 0) || Math.random() - 0.5);
-    const days = businessDays(...planRange(p)); if (!days.length) return { n: 0, why: 'no business days left in the period' };
+    const days = saleDays(planRange(p)); if (!days.length) return { n: 0, why: 'no business days left in the period' };
+    const dates = Array.from({ length: n }, () => pick(days)).sort();   // random dates inside the plan
     let left = gap;
     for (let i = 0; i < n; i++) {
       const buyer = buyers[i % buyers.length], supplier = sups.length ? sups[i % sups.length] : '';
       const brow = mapRow(coId, 'B', buyer), prod = pickProduct(coId, brow && brow.product);
-      const inv = { id: uid(), co: coId, channel: ch, status: 'suggested', date: days[Math.min(days.length - 1, Math.floor(((i + 0.5) * days.length) / n))], invNo: '', buyer, supplier,
+      const inv = { id: uid(), co: coId, channel: ch, status: 'suggested', date: dates[i], invNo: '', buyer, supplier,
         productId: prod ? prod.id : '', product: prod ? prod.name : (brow && brow.product) || '', unit: prod ? prod.unit : '', qty: null, rate: null, net: 0,
         creditDays: creditFor(coId, 'B', buyer), purchaseCredit: creditFor(coId, 'S', supplier), note: '' };
-      priceInvoice(inv, i === n - 1 ? left : (gap * w[i]) / ws);
+      priceInvoice(inv, i === n - 1 ? Math.max(left, mn) : mn + (extra * w[i]) / ws);
       left -= inv.net;
       state.invPlan.push(inv); schedule(inv);
     }
@@ -456,7 +474,7 @@
     const ob = el.buyers.filter((b) => ekey(b) !== ekey(inv.buyer));
     if (ob.length) { const min = Math.min(...ob.map((b) => bu.get(ekey(b)) || 0)); inv.buyer = pick(ob.filter((b) => (bu.get(ekey(b)) || 0) <= min + 1)); }
     const os = el.suppliers.filter((s) => ekey(s) !== ekey(inv.supplier)); if (os.length) inv.supplier = pick(os);
-    const days = businessDays(...[range[0] < TODAY && TODAY <= range[1] ? TODAY : range[0], range[1]]); if (days.length) inv.date = pick(days);
+    const days = saleDays([range[0] < TODAY && TODAY <= range[1] ? TODAY : range[0], range[1]]); if (days.length) inv.date = pick(days);
     const brow = mapRow(inv.co, 'B', inv.buyer), prod = pickProduct(inv.co, brow && brow.product, inv.productId);
     const net = +inv.net;
     if (prod) { inv.productId = prod.id; inv.product = prod.name; inv.unit = prod.unit || ''; } else if (brow && brow.product && !inv.productId) inv.product = brow.product;
@@ -467,7 +485,7 @@
   function settledOf(invId, side) { return state.bankSettled.filter((s) => s.invId === invId && s.side === side).reduce((a, s) => a + (+s.amount || 0), 0); }
 
   // ================================================================ UI state
-  const ui = { vatFilter: 'all', bankFilter: 'group', invView: 'simple', ageSide: 'R', ageView: 'party', asOf: TODAY, tab: 'mapping', co: null, mapView: 'company', unlocked: {}, showFlags: false, projCo: null, period: 'Q1', ch: 'VAT', invCo: '', recFilter: 'open', bank: null, armed: null, showSettled: false };
+  const ui = { openCo: '', vatFilter: 'all', bankFilter: 'group', invView: 'simple', ageSide: 'R', ageView: 'party', asOf: TODAY, tab: 'mapping', co: null, mapView: 'company', unlocked: {}, showFlags: false, projCo: null, period: 'Q1', ch: 'VAT', invCo: '', recFilter: 'open', bank: null, armed: null, showSettled: false };
   const TABS = [['mapping', 'Buyer–supplier mapping', 'map'], ['projection', 'Projection', 'chart'], ['invoices', 'Invoice planning', 'doc'], ['recon', 'Reconciliation & credit', 'bank'], ['ageing', 'Ageing', 'clock'], ['vat', 'VAT registration', 'shield'], ['banks', 'Bank accounts', 'card']];
   const arm = (key) => { if (ui.armed === key) { ui.armed = null; return true; } ui.armed = key; render(); toast('Click again to confirm.'); setTimeout(() => { if (ui.armed === key) { ui.armed = null; render(); } }, 4000); return false; };
 
@@ -717,30 +735,41 @@
       <label class="field">Gap between collection and payment (days)<input type="number" data-s="cashGap" value="${state.plannerSettings.cashGap}" style="width:90px"></label></div></div>`;
     return h;
   }
-  // the plain version: one line per invoice, who sends it, who gets it, how much
+  // the plain version, company by company: one line per invoice — who sends it, who gets it, what, how much
   function simpleView() {
-    const range = periodRange(ui.period), cos = new Set(scopeCos().map((c) => c.id)), all = !ui.invCo;
-    const lines = [];
-    state.invPlan.forEach((i) => {
-      if (!cos.has(i.co)) return;
-      if (i.supplier && i.purchaseDate && inRange(i.purchaseDate, range)) lines.push({ i, d: i.purchaseDate, from: i.supplier, to: coName(i.co), amt: i.costGross, buy: true });
-      if (inRange(i.date, range)) lines.push({ i, d: i.date, from: coName(i.co), to: i.buyer, amt: i.gross, buy: false });
-    });
-    lines.sort((a, b) => a.d.localeCompare(b.d) || (a.buy === b.buy ? 0 : a.buy ? -1 : 1) || a.from.localeCompare(b.from));
-    const nS = lines.filter((l) => l.i.status === 'suggested').length, sell = lines.filter((l) => !l.buy).reduce((a, l) => a + (+l.amt || 0), 0), buy = lines.filter((l) => l.buy).reduce((a, l) => a + (+l.amt || 0), 0);
+    const range = periodRange(ui.period), cos = scopeCos(), one = cos.length === 1;
     const KIND = { VAT: 'VAT invoice', BL: 'Export (BL)', HK: 'HK to HK' };
-    let h = `<div class="card"><div class="card-head"><div><h2>Invoices, ${periodLabel(ui.period)}${all ? '' : ', ' + esc(coName(ui.invCo))}</h2><p class="sub">Each line is one invoice: who sends it, who gets it, and how much (AED, including VAT). Grey lines are only a plan until confirmed.</p></div>
-      <div class="actions"><button class="btn pri" data-act="suggest-all">Make the plan</button><button class="btn ${ui.armed === 'confirm-simple' ? 'pri arm' : ''}" data-act="confirm-simple" ${nS ? '' : 'disabled'}>${I.check}${ui.armed === 'confirm-simple' ? 'Click again to confirm' : 'Confirm all'}</button><button class="btn danger ${ui.armed === 'clear-simple' ? 'arm' : ''}" data-act="clear-simple" ${nS ? '' : 'disabled'}>Clear plan</button><button class="btn" data-act="export-simple" ${lines.length ? '' : 'disabled'}>${I.up}Export</button></div></div>
-      <div class="figs simple"><div class="fig"><div class="l">We send (sales)</div><div class="v">${fmtM(sell)}</div><div class="n">${lines.filter((l) => !l.buy).length} invoices</div></div><div class="fig"><div class="l">We receive (purchases)</div><div class="v">${fmtM(buy)}</div><div class="n">${lines.filter((l) => l.buy).length} invoices</div></div><div class="fig"><div class="l">Target (sales, before VAT)</div><div class="v">${fmtM(scopeCos().reduce((a, c) => a + projFor(c.id, null, ui.period), 0))}</div><div class="n">from the Projection tab</div></div></div></div>`;
-    if (!lines.length) return h + `<div class="card"><p class="empty-in">No invoices yet. Click <b>Make the plan</b>.</p></div>`;
-    const wk = (d) => addDays(d, -((new Date(d + 'T00:00:00Z').getUTCDay() + 6) % 7));
-    let cur = '', body = '';
-    lines.forEach((l) => {
-      const w = wk(l.d);
-      if (w !== cur) { cur = w; body += `<tr class="grp"><td colspan="5">Week of ${dLabel(w)}</td></tr>`; }
-      body += `<tr class="${l.i.status === 'suggested' ? 'plan' : ''}"><td class="small">${dLabel(l.d)}</td><td><b>${esc(l.from)}</b></td><td class="arrow">→</td><td><b>${esc(l.to)}</b></td><td class="num">${fmt(l.amt)}<span class="kind">${l.buy ? 'purchase' : KIND[l.i.channel]}</span></td></tr>`;
+    const linesOf = (coId) => {
+      const L = [];
+      state.invPlan.forEach((i) => {
+        if (i.co !== coId) return;
+        if (i.supplier && i.purchaseDate && inRange(i.purchaseDate, range)) L.push({ i, d: i.purchaseDate, buy: true, from: i.supplier, to: coName(i.co), qty: i.qty, rate: i.rate != null && i.rate !== '' ? r2(i.rate * (1 - (+state.plannerSettings.margin || 0))) : null, amt: i.costGross });
+        if (inRange(i.date, range)) L.push({ i, d: i.date, buy: false, from: coName(i.co), to: i.buyer, qty: i.qty, rate: i.rate, amt: i.gross });
+      });
+      return L.sort((a, b) => a.d.localeCompare(b.d) || (a.buy === b.buy ? 0 : a.buy ? -1 : 1));
+    };
+    const all = cos.map((c) => ({ c, L: linesOf(c.id) })), every = all.flatMap((x) => x.L);
+    const nS = every.filter((l) => l.i.status === 'suggested').length;
+    const tot = (L, buy) => L.filter((l) => l.buy === buy).reduce((a, l) => a + (+l.amt || 0), 0), cnt = (L, buy) => L.filter((l) => l.buy === buy).length;
+    let h = `<div class="card"><div class="card-head"><div><h2>Invoices, ${periodLabel(ui.period)}</h2><p class="sub">Company by company: every purchase and every sale, from ${dLabel(range[0])}. Each line says who sends the invoice, who gets it, and how much (AED, including VAT). Grey lines are only a plan until confirmed. Product, quantity and rate fill in once the product list is loaded.</p></div>
+      <div class="actions"><button class="btn pri" data-act="suggest-all">Make the plan</button><button class="btn ${ui.armed === 'confirm-simple' ? 'pri arm' : ''}" data-act="confirm-simple" ${nS ? '' : 'disabled'}>${I.check}${ui.armed === 'confirm-simple' ? 'Click again to confirm' : 'Confirm all'}</button><button class="btn danger ${ui.armed === 'clear-simple' ? 'arm' : ''}" data-act="clear-simple" ${nS ? '' : 'disabled'}>Clear plan</button><button class="btn" data-act="export-simple" ${every.length ? '' : 'disabled'}>${I.up}Export</button></div></div>
+      <div class="figs simple"><div class="fig"><div class="l">Sales</div><div class="v">${cnt(every, false)}</div><div class="n">AED ${fmt(tot(every, false))}</div></div><div class="fig"><div class="l">Purchases</div><div class="v">${cnt(every, true)}</div><div class="n">AED ${fmt(tot(every, true))}</div></div><div class="fig"><div class="l">Sales target (before VAT)</div><div class="v">${fmtM(cos.reduce((a, c) => a + projFor(c.id, null, ui.period), 0))}</div><div class="n">from the Projection tab</div></div></div></div>`;
+    all.forEach(({ c, L }) => {
+      const open = one || ui.openCo === c.id;
+      h += `<div class="card cosec" data-cid="${c.id}"><div class="cohead"><button class="cotoggle" data-ui-set="openCo=${open && !one ? '' : c.id}" aria-expanded="${open}"><span class="chev">${open ? '▾' : '▸'}</span><span class="nm">${esc(c.name)}</span></button>
+        <span class="pill">${cnt(L, true)} purchases · AED ${fmtM(tot(L, true))}</span><span class="pill">${cnt(L, false)} sales · AED ${fmtM(tot(L, false))}</span>
+        <label class="ctl minv">Minimum invoice (AED, before VAT)<input type="number" step="1000" data-minv="1" value="${esc(c.minInv || '')}" placeholder="none" style="width:130px"></label></div>`;
+      if (open) {
+        if (!L.length) h += `<p class="empty-in">No invoices for ${esc(short(c.name))} in this period. Click <b>Make the plan</b>.</p>`;
+        else h += `<div class="tw"><table class="simple"><thead><tr><th>Date</th><th>Type</th><th>Invoice from</th><th></th><th>Invoice to</th><th>Product</th><th class="num">Qty</th><th class="num">Rate</th><th class="num">Amount (AED)</th></tr></thead><tbody>
+          ${L.map((l) => `<tr class="${l.i.status === 'suggested' ? 'plan' : ''}"><td class="small">${dLabel(l.d)}</td><td><span class="badge ${l.buy ? 'b-n' : 'b-acc'}">${l.buy ? 'Purchase' : 'Sale'}</span></td><td><b>${esc(l.from)}</b></td><td class="arrow">→</td><td><b>${esc(l.to)}</b></td>
+            <td class="muted">${l.i.productId ? esc(l.i.product) : '–'}</td><td class="num muted">${l.i.productId && l.qty != null ? fmt(l.qty) : '–'}</td><td class="num muted">${l.i.productId && l.rate != null ? fmt(l.rate, 2) : '–'}</td>
+            <td class="num">${fmt(l.amt)}<span class="kind">${l.buy ? (l.i.costVat ? 'incl. VAT' : 'no VAT') : KIND[l.i.channel]}</span></td></tr>`).join('')}
+          </tbody></table></div>`;
+      }
+      h += `</div>`;
     });
-    return h + `<div class="card"><div class="tw"><table class="simple"><thead><tr><th>Date</th><th>Invoice from</th><th></th><th>Invoice to</th><th class="num">Amount (AED)</th></tr></thead><tbody>${body}</tbody></table></div></div>`;
+    return h;
   }
   // weeks (Monday to Sunday) that overlap the period
   function weeksOf([a, b]) {
@@ -1129,9 +1158,9 @@
       'clear-simple'() { if (!arm('clear-simple')) return; const range = periodRange(ui.period), cos = new Set(scopeCos().map((c) => c.id)); state.invPlan = state.invPlan.filter((i) => !(i.status === 'suggested' && cos.has(i.co) && inRange(i.date, range))); save(); render(); },
       'export-simple'() {
         const range = periodRange(ui.period), cos = new Set(scopeCos().map((c) => c.id)), rows = [];
-        state.invPlan.forEach((i) => { if (!cos.has(i.co)) return; if (i.supplier && inRange(i.purchaseDate || '', range)) rows.push([i.purchaseDate, i.supplier, coName(i.co), r2(i.costGross), 'Purchase', i.status]); if (inRange(i.date, range)) rows.push([i.date, coName(i.co), i.buyer, r2(i.gross), CH[i.channel], i.status]); });
-        rows.sort((a, b) => a[0].localeCompare(b[0]));
-        exportXlsx(`Invoices ${periodLabel(ui.period)}`, [['Invoices', ['Date', 'Invoice from', 'Invoice to', 'Amount (AED, incl. VAT)', 'Type', 'Status'], rows]]);
+        state.invPlan.forEach((i) => { if (!cos.has(i.co)) return; if (i.supplier && inRange(i.purchaseDate || '', range)) rows.push([coName(i.co), i.purchaseDate, 'Purchase', i.supplier, coName(i.co), i.productId ? i.product : '', i.productId ? i.qty : '', '', r2(i.costGross), i.status]); if (inRange(i.date, range)) rows.push([coName(i.co), i.date, 'Sale – ' + CH[i.channel], coName(i.co), i.buyer, i.productId ? i.product : '', i.productId ? i.qty : '', i.productId ? i.rate : '', r2(i.gross), i.status]); });
+        rows.sort((a, b) => a[0].localeCompare(b[0]) || a[1].localeCompare(b[1]));
+        exportXlsx(`Invoices ${periodLabel(ui.period)}`, [['Invoices', ['Company', 'Date', 'Type', 'Invoice from', 'Invoice to', 'Product', 'Qty', 'Rate', 'Amount (AED, incl. VAT)', 'Status'], rows]]);
       }, 'import-vat-reg': importVatReg,
       async 'import-banks'() { const file = await pickFile('.xlsx,.xls,.csv'); if (!file) return; const n = readBanks(await readSheets(file)); save(); render(); toast(n ? `Bank details loaded for ${n} companies.` : 'No filled-in rows found (needs Company and Active bank account columns).'); },
       'export-vat-reg'() { exportXlsx('VAT registration', [['VAT registration', ['UAE company', 'VAT registered', 'CT registered', 'Group company', 'Used by (group companies)', 'Invoice allocation', 'Remarks'], vatRows().map((r) => [r.name, YN(r.vat), YN(r.ct), r.group ? 'Yes' : '', r.uses || '', r.vat === 'YES' ? 'Allocated' : 'Not allocated', r.listed ? r.remarks : 'Not in the UAE master data'])]]); },
@@ -1217,6 +1246,11 @@
     if (d.cmix) { const P = pc(ui.projCo); P.mix[d.cmix] = num(t.value); save(); render(); return; }
     if (d.avg) { const v = num(t.value); if (v > 0) { state.plannerSettings.avgInvoice[d.avg] = v; save(); } return; }
     if (d.proj) { state.projection27.pct = num(t.value) || 0; save(); render(); return; }
+    if (d.minv) {
+      const c = coById(t.closest('[data-cid]').dataset.cid), v = num(t.value); c.minInv = v && v > 0 ? v : null;
+      const n = replanCompany(c.id); save(); render();
+      toast(`${short(c.name)}: minimum invoice ${c.minInv ? 'AED ' + fmt(c.minInv) : 'removed'}${n ? `; plan redone with ${n} invoices` : ''}.`); return;
+    }
     if (d.g27) { const P = pc(tr.dataset.cid), v = num(t.value); P.g27 = v == null ? null : v / 100; P.gSrc = 'edited'; save(); render(); return; }
     if (d.v26) { const P = pc(ui.projCo); P.vat26 = P.vat26 || {}; P.vat26[d.v26] = num(t.value); save(); render(); return; }
     if (d.pc) { const P = pc(tr.dataset.cid); P[d.pc] = num(t.value); save(); render(); return; }

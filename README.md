@@ -16,8 +16,11 @@ Light and dark appearance follow Apple's system colours; Auto (the default) foll
    (revenue 2027 − VAT 2027) is split 30% HK to HK and 70% BL (export), evenly over the quarters. The growth rate comes
    from the projection file (Group Companies tab of the mapping workbook); where none was decided, the audit file's 2026
    rate is used and marked. Every figure can be corrected on screen.
-3. **Invoice planning** – *Simple list* (the default): one line per invoice — date, invoice from, invoice to, amount.
-   *Make the plan* fills the period; *Confirm all* makes it final. *Weekly targets*: per company, sales and purchases separately, target vs confirmed (+ suggested)
+3. **Invoice planning** – *Simple list* (the default), company by company: the number of purchases and sales, and one line
+   per invoice — date, purchase or sale, invoice from, invoice to, product, qty, rate, amount (product/qty/rate once the
+   product list is loaded). Each company has a **minimum invoice** (AED, before VAT); changing it redoes that company's plan
+   so no purchase or sale is below it. *Make the plan* puts invoices on random business days from the start of the period
+   (purchases from day one); *Confirm all* makes it final. *Weekly targets*: per company, sales and purchases separately, target vs confirmed (+ suggested)
    for every week of the period. *Invoices*: VAT invoices, BL invoices (export) and HK to HK, with totals raised vs the
    projection. *Suggest invoices* fills the gap with invoices to mapped buyers and suppliers only, sized around the typical
    invoice and priced as quantity × rate. Each sale has a purchase dated a few business days earlier (stock is always bought

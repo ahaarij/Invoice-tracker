@@ -280,3 +280,12 @@ table.simple .kind { display: block; font-size: 11px; color: var(--ink3); }
 table.simple tr.plan td { color: var(--ink2); }
 table.simple tr.plan td b { font-weight: 500; }
 table.simple tr.grp td { font-size: 12px; color: var(--ink2); }
+/* company sections */
+.card.cosec { padding-top: 14px; padding-bottom: 14px; }
+.cohead { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.cotoggle { all: unset; cursor: default; display: flex; align-items: center; gap: 8px; flex: 1; min-width: 240px; font-weight: 600; font-size: 15px; letter-spacing: -.01em; }
+.cotoggle .chev { color: var(--ink3); width: 12px; }
+.cotoggle:focus-visible { outline: 3px solid var(--focus); border-radius: 6px; }
+.pill { font-size: 12px; color: var(--ink2); background: var(--fill2); padding: 3px 10px; border-radius: 980px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.cosec .tw { margin-top: 14px; margin-bottom: -14px; }
+.cosec .empty-in { padding-bottom: 0; }
