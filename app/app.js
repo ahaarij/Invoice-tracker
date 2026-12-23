@@ -579,8 +579,23 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
   const growthFor = (coId) => num(pcRead(coId).g27);
   const vat26 = (coId, q) => num(((pcRead(coId).vat26) || {})[q]);
   const hasVat26 = (coId) => QS.some((q) => vat26(coId, q) != null);
-  const vat27 = (coId, q) => { const v = vat26(coId, q), g = growthFor(coId); return v == null || g == null ? 0 : v * (1 + g); };
+  // VAT invoices = the company's VAT % (picked at random, 10–15%) of its 2027 sales, spread over the quarters the way its
+  // 2026 VAT sales were (evenly without 2026 figures). A company that is not VAT registered has none.
+  const VAT_RANGE = [10, 15], HK_RANGE = [30, 45];
+  const vatPct = (coId) => { if (state.vatReg.length && !vatOk(coName(coId))) return 0; const v = num(pcRead(coId).vatPct); return v != null && v >= 0 && v <= 1 ? v : 0.125; };
+  const qShape = (coId, q) => { const t = QS.reduce((a, x) => a + Math.max(0, vat26(coId, x) || 0), 0); return t > 0 ? Math.max(0, vat26(coId, q) || 0) / t : 0.25; };
+  const vat27 = (coId, q) => rev27(coId) * vatPct(coId) * qShape(coId, q);
   const rev27 = (coId) => { const a = num(pcRead(coId).a2026), g = growthFor(coId); return a && g != null ? a * (1 + g) : 0; };
+  // random VAT % and HK to HK % for every company (once; new companies get theirs when they appear)
+  const rndPct = ([a, b]) => Math.round((a + Math.random() * (b - a)) * 10) / 1000;
+  function ensureSplits(force) {
+    const S = state.plannerSettings, all = force || S.splitV !== 1; let changed = false;
+    state.groupCos.forEach((c) => { const P = pc(c.id);
+      if (all || P.vatPct == null) { P.vatPct = rndPct(VAT_RANGE); changed = true; }
+      if (all || P.hk == null) { P.hk = rndPct(HK_RANGE); changed = true; } });
+    if (S.splitV !== 1) { S.splitV = 1; changed = true; }
+    return changed;
+  }
   const vat27Y = (coId) => QS.reduce((s, q) => s + vat27(coId, q), 0);
   const balance27 = (coId) => Math.max(0, rev27(coId) - vat27Y(coId));
   function projQ(coId, q, ch) {
@@ -812,6 +827,7 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
   const arm = (key) => { if (ui.armed === key) { ui.armed = null; return true; } ui.armed = key; render(); toast('Click again to confirm.'); setTimeout(() => { if (ui.armed === key) { ui.armed = null; render(); } }, 4000); return false; };
 
   function render() {
+    if (ensureSplits()) save();
     invalidate();
     const f = flags(), errs = f.list.filter((x) => x.lvl === 'err').length + f.list.filter((x) => x.lvl === 'warn').length;
     const rem = reminders().filter((r) => r.balance > 0.5 && r.days <= 7).length;
@@ -1067,16 +1083,16 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
     const KINDS = [['VAT', 'VAT invoices', 'UAE buyers, 5% VAT'], ['BL', 'Export (BL)', 'Shipped out, no VAT'], ['HK', 'HK to HK', 'Outside the UAE']];
     let h = `<div class="card"><div class="card-head"><div><h2>How ${y} is worked out</h2>
         <ol class="steps"><li><b>Total sales ${y}</b> = sales ${y - 1} × (1 + the company's growth rate).</li>
-        <li><b>VAT invoices</b> (sales to UAE buyers, with 5% VAT): each quarter of ${y - 1} from the master audit file, grown by the same rate.</li>
-        <li>The rest of the sales go outside the UAE, split between <b>Export (BL)</b> and <b>HK to HK</b> by each company's own <b>HK to HK %</b> (in the table; ${pct(hkDefault(), 0)} until changed). BL gets the rest. Spread evenly over the four quarters.</li>
+        <li><b>VAT invoices</b> (sales to UAE buyers, with 5% VAT) = the company's <b>VAT %</b> of its total sales, picked at random between ${VAT_RANGE[0]}% and ${VAT_RANGE[1]}%. Spread over the quarters the way its ${y - 1} VAT sales were (master audit file). Not VAT registered: no VAT invoices.</li>
+        <li>The rest of the sales go outside the UAE: <b>HK to HK</b> gets the company's <b>HK to HK %</b>, picked at random between ${HK_RANGE[0]}% and ${HK_RANGE[1]}%, and <b>Export (BL)</b> the rest. Spread evenly over the four quarters.</li>
         <li><b>Purchases</b> = what has to be bought to make those sales: sales less the ${pct(mg, 0)} margin.</li></ol>
-        <p class="sub">All amounts are AED, before VAT.</p></div>
-      <div class="actions"><button class="btn pri" data-act="import-audit">${I.down}Load audit file</button><button class="btn" data-act="import-proj">${I.down}Load projection file</button></div></div>
+        <p class="sub">All amounts are AED, before VAT. Both percentages can be changed for each company in the table.</p></div>
+      <div class="actions"><button class="btn pri" data-act="import-audit">${I.down}Load audit file</button><button class="btn" data-act="import-proj">${I.down}Load projection file</button><button class="btn ${ui.armed === 'reroll' ? 'arm' : ''}" data-act="reroll" title="Pick new random VAT % and HK to HK % for every company">${ui.armed === 'reroll' ? 'Click again: new % for all' : 'Pick new random %'}</button></div></div>
 </div>`;
     const T = Array(9).fill(0);
     const grpHead = KINDS.map(([k, n, d]) => `<th colspan="2" class="grp g-${k}"><span>${n}</span><small>${d}</small></th>`).join('');
     h += `<div class="card"><div class="tw"><table class="proj"><thead>
-      <tr><th rowspan="2">Company</th><th rowspan="2" class="num">Sales ${y - 1}</th><th rowspan="2" class="num">Growth ${y}</th><th rowspan="2" class="num g-tot">Total sales ${y}</th><th rowspan="2" class="num g-tot">Total purchases ${y}</th><th rowspan="2" class="num">HK to HK %</th>${grpHead}</tr>
+      <tr><th rowspan="2">Company</th><th rowspan="2" class="num">Sales ${y - 1}</th><th rowspan="2" class="num">Growth ${y}</th><th rowspan="2" class="num g-tot">Total sales ${y}</th><th rowspan="2" class="num g-tot">Total purchases ${y}</th><th rowspan="2" class="num">VAT %</th><th rowspan="2" class="num">HK to HK %</th>${grpHead}</tr>
       <tr>${KINDS.map(([k]) => k).map((k) => `<th class="num sub g-${k}">Sales</th><th class="num sub g-${k}">Purchases</th>`).join('')}</tr></thead><tbody>`;
     state.groupCos.forEach((c) => {
       const P = pcRead(c.id), g = growthFor(c.id), r27 = rev27(c.id), v27 = vat27Y(c.id), bal = balance27(c.id), hk = hkShare(c.id);
@@ -1084,21 +1100,22 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
       const notes = [];
       if (state.vatReg.length && !vatOk(c.name)) notes.push('<span class="badge b-bad">Not VAT registered: no invoices</span>');
       if (!P.a2026) notes.push('<span class="badge b-warn">No sales 2026</span>');
-      if (!hasVat26(c.id)) notes.push(`<span class="badge b-warn">No 2026 VAT figures${P.vatNote ? ': ' + esc(P.vatNote) : ''}</span>`);
+      if (!hasVat26(c.id) && vatPct(c.id)) notes.push('<span class="badge b-n">VAT spread evenly (no 2026 figures)</span>');
       if (g == null) notes.push('<span class="badge b-warn">No growth rate</span>'); else if (P.gSrc === '2026') notes.push('<span class="badge b-n">2026 rate used (no 2027 rate set)</span>');
       if (r27 && v27 > r27) notes.push('<span class="badge b-warn">VAT sales above total sales</span>');
       const vals = [P.a2026 || 0, r27, all * m, sl.VAT, sl.VAT * m, sl.BL, sl.BL * m, sl.HK, sl.HK * m];
       vals.forEach((x, k) => (T[k] += x));
       h += `<tr class="${ui.projCo === c.id ? 'qrow' : ''}" data-cid="${c.id}"><td><a href="#" data-ui-set="projCo=${c.id}">${esc(c.name)}</a>${notes.length ? `<div class="pnotes">${notes.join(' ')}</div>` : ''}</td><td><input type="number" data-pc="a2026" value="${esc(P.a2026)}" style="min-width:120px"></td>
         <td><input type="number" step="0.1" data-g27="1" value="${g == null ? '' : r2(g * 100)}" style="width:80px;min-width:70px" title="%"></td><td class="num sell g-tot"><b>${fmt(r27)}</b></td><td class="num buy g-tot"><b>${fmt(all * m)}</b></td>
-        <td class="num"><input type="number" step="1" min="0" max="100" data-hk="1" value="${r2(hk * 100)}" style="width:64px;min-width:56px" aria-label="HK to HK % for ${esc(c.name)}"><div class="small muted">BL ${r2((1 - hk) * 100)}%</div></td>
+        <td class="num">${state.vatReg.length && !vatOk(c.name) ? '<span class="small muted">Not VAT registered</span>' : `<input type="number" step="0.1" min="0" max="100" data-vatpct="1" value="${r2(vatPct(c.id) * 100)}" style="width:64px;min-width:56px" aria-label="VAT % for ${esc(c.name)}">`}</td>
+        <td class="num"><input type="number" step="0.1" min="0" max="100" data-hk="1" value="${r2(hk * 100)}" style="width:64px;min-width:56px" aria-label="HK to HK % for ${esc(c.name)}"><div class="small muted">BL ${r2((1 - hk) * 100)}%</div></td>
         ${vals.slice(3).map((v, k) => `<td class="num ${k % 2 ? 'buy' : 'sell'}">${fmt(v)}</td>`).join('')}</tr>`;
     });
-    h += `<tr class="tot"><td>Total</td><td class="num">${fmt(T[0])}</td><td class="num">${pct(T[0] ? T[1] / T[0] - 1 : null)}</td>${T.slice(1, 3).map((v) => `<td class="num g-tot">${fmt(v)}</td>`).join('')}<td class="num small muted">${T[5] + T[7] ? `HK ${pct(T[7] / (T[5] + T[7]), 0)}` : ''}</td>${T.slice(3).map((v) => `<td class="num">${fmt(v)}</td>`).join('')}</tr></tbody></table></div>
+    h += `<tr class="tot"><td>Total</td><td class="num">${fmt(T[0])}</td><td class="num">${pct(T[0] ? T[1] / T[0] - 1 : null)}</td>${T.slice(1, 3).map((v) => `<td class="num g-tot">${fmt(v)}</td>`).join('')}<td class="num small muted">${T[1] ? `${pct(T[3] / T[1], 1)}` : ''}</td><td class="num small muted">${T[5] + T[7] ? `${pct(T[7] / (T[5] + T[7]), 1)}` : ''}</td>${T.slice(3).map((v) => `<td class="num">${fmt(v)}</td>`).join('')}</tr></tbody></table></div>
       <p class="small muted" style="margin-top:10px">Click a company to see it by quarter and correct its ${y - 1} VAT figures.</p></div>`;
     if (ui.projCo && coById(ui.projCo)) {
       const c = coById(ui.projCo);
-      h += `<div class="card"><h2>${esc(c.name)}, by quarter</h2><p class="sub">${y - 1} VAT sales can be corrected here. Growth used: ${growthFor(c.id) == null ? '–' : pct(growthFor(c.id), 1)}. Outside the UAE: ${pct(hkShare(c.id), 0)} HK to HK, ${pct(1 - hkShare(c.id), 0)} Export (BL). AED, before VAT.</p><div class="tw"><table class="proj"><thead>
+      h += `<div class="card"><h2>${esc(c.name)}, by quarter</h2><p class="sub">${y - 1} VAT sales only set how the VAT invoices are spread over the quarters; correct them here. VAT invoices: ${pct(vatPct(c.id), 1)} of total sales. Growth used: ${growthFor(c.id) == null ? '–' : pct(growthFor(c.id), 1)}. Outside the UAE: ${pct(hkShare(c.id), 0)} HK to HK, ${pct(1 - hkShare(c.id), 0)} Export (BL). AED, before VAT.</p><div class="tw"><table class="proj"><thead>
         <tr><th rowspan="2">Quarter</th><th rowspan="2" class="num">VAT sales ${y - 1}</th>${grpHead}<th colspan="2" class="grp g-tot"><span>All invoices</span><small>All three together</small></th></tr>
         <tr>${[...KINDS.map(([k]) => k), 'tot'].map((k) => `<th class="num sub g-${k}">Sales</th><th class="num sub g-${k}">Purchases</th>`).join('')}</tr></thead><tbody>
         ${QS.map((q) => { const sv = CHS.map((ch) => projQ(c.id, q, ch)), all = sv.reduce((a, b) => a + b, 0);
@@ -1719,6 +1736,7 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
       reload() { location.reload(); },
       backup() { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(state)], { type: 'application/json' })); a.download = `einvoicing-planner-backup ${TODAY}.json`; a.click(); },
       async restore() { const f = await pickFile('.json'); if (!f) return; try { state = JSON.parse(await f.text()); fixState(); save(); render(); toast('Backup restored.'); } catch (x) { toast('Not a backup file.'); } },
+      reroll() { if (!arm('reroll')) return; ensureSplits(true); save(); render(); toast(`New random % for ${state.groupCos.length} companies: VAT ${VAT_RANGE[0]}–${VAT_RANGE[1]}%, HK to HK ${HK_RANGE[0]}–${HK_RANGE[1]}%. Press "Make the plan" to re-plan the invoices.`); },
       'import-map': importMapping, 'import-proj': importProjection, 'import-audit': importAudit,
       'suggest-all'() {
         let n = 0; const why = [];
@@ -1833,6 +1851,7 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
       const n = replanCompany(c.id); save(); render();
       toast(`${short(c.name)}: minimum invoice ${c.minInv ? 'AED ' + fmt(c.minInv) : 'removed'}${n ? `; plan redone with ${n} invoices` : ''}.`); return;
     }
+    if (d.vatpct) { const P = pc(tr.dataset.cid), v = num(t.value); if (v == null || v < 0 || v > 100) { toast('Enter a percentage from 0 to 100.'); render(); return; } P.vatPct = v / 100; save(); render(); toast(`${short(coName(tr.dataset.cid))}: VAT invoices ${r2(v)}% of sales. Press "Make the plan" to re-plan its invoices.`); return; }
     if (d.hk) { const P = pc(tr.dataset.cid), v = num(t.value); if (v == null || v < 0 || v > 100) { toast('Enter a percentage from 0 to 100.'); render(); return; } P.hk = v / 100; save(); render(); toast(`${short(coName(tr.dataset.cid))}: ${r2(v)}% HK to HK, ${r2(100 - v)}% Export (BL). Press "Make the plan" to re-plan its invoices.`); return; }
     if (d.g27) { const P = pc(tr.dataset.cid), v = num(t.value); P.g27 = v == null ? null : v / 100; P.gSrc = 'edited'; save(); render(); return; }
     if (d.v26) { const P = pc(ui.projCo); P.vat26 = P.vat26 || {}; P.vat26[d.v26] = num(t.value); save(); render(); return; }

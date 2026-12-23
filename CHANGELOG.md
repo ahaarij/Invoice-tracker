@@ -2,6 +2,11 @@
 
 The version on screen (sidebar, under the app name) is the one in `app/version.js`. Every release is tagged `vX.Y.Z` in git.
 
+## v2.15.0 – 23 Dec 2026
+- Projection: VAT invoices = each company's VAT %, picked at random between 10% and 15% of its 2027 sales (spread over
+  the quarters like its 2026 VAT sales). HK to HK = a random 30–45% of the rest, Export (BL) the rest. Picked once per
+  company and kept; editable per company; "Pick new random %" re-rolls them for all. Not VAT registered: no VAT invoices.
+
 ## v2.14.0 – 23 Dec 2026
 - HK to HK / Export (BL) split is set per company: each row in Projection has its own HK to HK % (30% until changed),
   BL gets the rest. The one setting for all companies is gone.
