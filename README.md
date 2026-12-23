@@ -46,7 +46,9 @@ Light and dark appearance follow Apple's system colours; Auto (the default) foll
 - Projection file: Projection → *Load projection file* (company blocks with Revenue 2025, Revenue 2026, Revenue 2027).
 - UAE master data: VAT registration → *Load UAE master data* (Company name, VAT, CT, Remarks).
 - Bank details: Bank accounts → *Load bank details* (the Bank Accounts tab of the mapping workbook, filled in).
-- Products: any sheet with Company, Product, Unit, Rate (Category optional; no Company = all companies).
+- Products: Buyer–supplier mapping → *Load products*. Takes the invoice master's **P&S register** tab only (no other tab is
+  read): sale and purchase rates in AED per unit (before VAT ÷ qty), typical quantity and channel, for the company and for
+  any group company that appears as its supplier or buyer. Or any sheet with Company, Product, Unit, Rate.
 - VAT file: Projection → *VAT file template*, fill it, then *Load VAT file*.
 
 ## Hosted for the team (Windows server + Cloudflare Tunnel)

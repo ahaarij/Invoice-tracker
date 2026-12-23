@@ -2,6 +2,12 @@
 
 The version on screen (sidebar, under the app name) is the one in `app/version.js`. Every release is tagged `vX.Y.Z` in git.
 
+## v2.6.0 – 23 Dec 2026
+- Products, quantities and rates from the invoice master (only its "P&S register" tab is read): for the four main
+  companies, and for every group company that appears there as a supplier or buyer.
+- Planned invoices use those products: quantity × rate, product picked by the channel it was traded in.
+- Invoice list shows product, quantity with unit, and rate.
+
 ## v2.5.0 – 23 Dec 2026
 - Version number shown in the app; a notice offers a reload when a newer version is deployed.
 - Release tags and this changelog.

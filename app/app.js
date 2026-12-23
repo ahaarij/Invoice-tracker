@@ -186,9 +186,12 @@
   const ROLE = { B: 'Buyer', S: 'Supplier' };
 
   // ================================================================ files
-  async function readSheets(file) {
-    const wb = XLSX.read(await file.arrayBuffer(), { cellDates: true, dense: true });
-    const out = {}; wb.SheetNames.forEach((n) => { out[n] = XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1, raw: true, defval: null, blankrows: false }); });
+  async function readSheets(file, only) {
+    const buf = await file.arrayBuffer();
+    let opts = { cellDates: true, dense: true };
+    if (only) { const names = XLSX.read(buf, { bookSheets: true }).SheetNames.filter((n) => only.test(n)); if (!names.length) return {}; opts = Object.assign(opts, { sheets: names }); }
+    const wb = XLSX.read(buf, opts);
+    const out = {}; wb.SheetNames.filter((n) => wb.Sheets[n] && (!only || only.test(n))).forEach((n) => { out[n] = XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1, raw: true, defval: null, blankrows: false }); });
     return out;
   }
   function pickFile(accept) { return new Promise((res) => { const i = document.createElement('input'); i.type = 'file'; i.accept = accept; i.onchange = () => res(i.files[0]); i.click(); }); }
@@ -395,8 +398,9 @@
     mine.forEach((x) => { if (!x.payManual && (x.status === 'suggested' || cols.has(x.payBy))) placePay(x, cols, gap); });
   }
   function productsFor(coId) { return state.productList.filter((p) => p.co === coId || !p.co); }
-  function pickProduct(coId, hint, notId) {
-    const ps = productsFor(coId).filter((p) => +p.rate > 0); if (!ps.length) return null;
+  function pickProduct(coId, hint, notId, ch) {
+    let ps = productsFor(coId).filter((p) => +p.rate > 0); if (!ps.length) return null;
+    if (ch) { const inCh = ps.filter((p) => (p.channels || []).includes(ch)); if (inCh.length) ps = inCh; }
     const toks = String(hint || '').toUpperCase().split(/[^A-Z]+/).filter((t) => t.length >= 4 && t !== 'OPEN');
     let c = toks.length ? ps.filter((p) => toks.some((t) => (p.name + ' ' + (p.category || '')).toUpperCase().includes(t))) : [];
     if (!c.length) c = ps;
@@ -462,11 +466,12 @@
     let left = gap;
     for (let i = 0; i < n; i++) {
       const buyer = buyers[i % buyers.length], supplier = sups.length ? sups[i % sups.length] : '';
-      const brow = mapRow(coId, 'B', buyer), prod = pickProduct(coId, brow && brow.product);
+      const brow = mapRow(coId, 'B', buyer), prod = pickProduct(coId, brow && brow.product, null, ch);
       const inv = { id: uid(), co: coId, channel: ch, status: 'suggested', date: dates[i], invNo: '', buyer, supplier,
         productId: prod ? prod.id : '', product: prod ? prod.name : (brow && brow.product) || '', unit: prod ? prod.unit : '', qty: null, rate: null, net: 0,
         creditDays: creditFor(coId, 'B', buyer), purchaseCredit: creditFor(coId, 'S', supplier), note: '' };
       priceInvoice(inv, i === n - 1 ? Math.max(left, mn) : mn + (extra * w[i]) / ws);
+      if (mn && inv.rate && inv.net < mn) { inv.qty = Math.ceil(mn / inv.rate); priceInvoice(inv); }
       left -= inv.net;
       state.invPlan.push(inv); schedule(inv);
     }
@@ -481,7 +486,7 @@
     if (ob.length) { const min = Math.min(...ob.map((b) => bu.get(ekey(b)) || 0)); inv.buyer = pick(ob.filter((b) => (bu.get(ekey(b)) || 0) <= min + 1)); }
     const os = el.suppliers.filter((s) => ekey(s) !== ekey(inv.supplier)); if (os.length) inv.supplier = pick(os);
     const days = saleDays([range[0] < TODAY && TODAY <= range[1] ? TODAY : range[0], range[1]]); if (days.length) inv.date = pick(days);
-    const brow = mapRow(inv.co, 'B', inv.buyer), prod = pickProduct(inv.co, brow && brow.product, inv.productId);
+    const brow = mapRow(inv.co, 'B', inv.buyer), prod = pickProduct(inv.co, brow && brow.product, inv.productId, inv.channel);
     const net = +inv.net;
     if (prod) { inv.productId = prod.id; inv.product = prod.name; inv.unit = prod.unit || ''; } else if (brow && brow.product && !inv.productId) inv.product = brow.product;
     inv.creditDays = creditFor(inv.co, 'B', inv.buyer); inv.purchaseCredit = creditFor(inv.co, 'S', inv.supplier);
@@ -599,8 +604,8 @@
   }
   function productsCard(c) {
     const ps = state.productList.filter((p) => p.co === c.id);
-    return `<div class="card"><div class="card-head"><div><h2>Products & rates</h2><p class="sub">Used to build suggested invoices (quantity × rate). Load a list for all companies with "Load product list" (columns: Company, Product, Unit, Rate).</p></div><button class="btn sm" data-act="add-prod">${I.plus}Product</button></div>
-      <div class="tw"><table><thead><tr><th>Product</th><th>Category</th><th>Unit</th><th class="num">Rate (AED, excl. VAT)</th><th></th></tr></thead><tbody>${ps.map((p) => `<tr data-pid="${p.id}"><td><input data-p="name" value="${esc(p.name)}"></td><td><input data-p="category" value="${esc(p.category)}"></td><td><input data-p="unit" value="${esc(p.unit)}" style="width:80px"></td><td><input type="number" step="0.01" data-p="rate" value="${esc(p.rate)}"></td><td><button class="btn icon danger" data-act="del-prod" title="Remove product">${I.x}</button></td></tr>`).join('') || '<tr><td colspan="5" class="muted">No products yet. Invoices are suggested by amount only.</td></tr>'}</tbody></table></div></div>`;
+    return `<div class="card"><div class="card-head"><div><h2>Products & rates</h2><p class="sub">Used to build invoices (quantity × rate). "Load products" takes the invoice master's P&S register tab, or any list with Company, Product, Unit, Rate. Rates are AED per unit before VAT.</p></div><button class="btn sm" data-act="add-prod">${I.plus}Product</button></div>
+      <div class="tw"><table><thead><tr><th>Product</th><th>Unit</th><th class="num">Sale rate (AED)</th><th class="num">Bought at (AED)</th><th class="num">Typical qty</th><th>Traded as</th><th>Source</th><th></th></tr></thead><tbody>${ps.map((p) => `<tr data-pid="${p.id}"><td><input data-p="name" value="${esc(p.name)}" style="min-width:260px"></td><td><input data-p="unit" value="${esc(p.unit)}" style="width:70px;min-width:60px"></td><td><input type="number" step="0.01" data-p="rate" value="${esc(p.rate)}"></td><td class="num">${p.buyRate ? fmt(p.buyRate, 2) : '–'}</td><td class="num">${p.qty ? fmt(p.qty, 2) : '–'}</td><td class="small">${(p.channels || []).map((c) => CH[c]).join(', ') || '–'}</td><td class="small muted">${p.src ? esc(p.src) + (p.rateFrom === 'bought + margin' ? ', rate = bought + margin' : '') : 'typed in'}</td><td><button class="btn icon danger" data-act="del-prod" title="Remove product">${I.x}</button></td></tr>`).join('') || '<tr><td colspan="8" class="muted">No products yet. Invoices are suggested by amount only.</td></tr>'}</tbody></table></div></div>`;
   }
 
   // Master audit file, tab "2026 Projection": Company, Revenue growth % (input), Revenue FY2026, Q1..Q4 2026 VAT Sales
@@ -770,7 +775,7 @@
         if (!L.length) h += `<p class="empty-in">No invoices for ${esc(short(c.name))} in this period. Click <b>Make the plan</b>.</p>`;
         else h += `<div class="tw"><table class="simple"><thead><tr><th>Date</th><th>Type</th><th>Invoice from</th><th></th><th>Invoice to</th><th>Product</th><th class="num">Qty</th><th class="num">Rate</th><th class="num">Amount (AED)</th></tr></thead><tbody>
           ${L.map((l) => `<tr class="${l.i.status === 'suggested' ? 'plan' : ''}"><td class="small">${dLabel(l.d)}</td><td><span class="badge ${l.buy ? 'b-n' : 'b-acc'}">${l.buy ? 'Purchase' : 'Sale'}</span></td><td><b>${esc(l.from)}</b></td><td class="arrow">→</td><td><b>${esc(l.to)}</b></td>
-            <td class="muted">${l.i.productId ? esc(l.i.product) : '–'}</td><td class="num muted">${l.i.productId && l.qty != null ? fmt(l.qty) : '–'}</td><td class="num muted">${l.i.productId && l.rate != null ? fmt(l.rate, 2) : '–'}</td>
+            <td class="prod">${l.i.productId ? esc(l.i.product) : '<span class="muted">–</span>'}</td><td class="num">${l.i.productId && l.qty != null ? `${fmt(l.qty)} <span class="muted small">${esc(l.i.unit || '')}</span>` : '<span class="muted">–</span>'}</td><td class="num">${l.i.productId && l.rate != null ? fmt(l.rate, 2) : '<span class="muted">–</span>'}</td>
             <td class="num">${fmt(l.amt)}<span class="kind">${l.buy ? (l.i.costVat ? 'incl. VAT' : 'no VAT') : KIND[l.i.channel]}</span></td></tr>`).join('')}
           </tbody></table></div>`;
       }
@@ -1075,8 +1080,57 @@
     const r = readProjection(await readSheets(file));
     save(); render(); toast(r.n ? `Projection figures loaded for ${r.n} companies.` : 'No projection figures found (looked for Revenue / Projected columns by company).');
   }
+  const PS_TAB = /^\s*p\s*&\s*s\s+register\s*$/i;
+  const normUnit = (u) => { const x = String(u || '').trim().toUpperCase(); return ({ MTS: 'MT', MT: 'MT', KGS: 'KG', KG: 'KG', NOS: 'PCS', PCS: 'PCS' })[x] || x; };
+  const normProd = (n) => String(n || '').replace(/\s+/g, ' ').trim().toUpperCase();
+  // Invoice master, tab "P&S register" only: each row is a purchase (supplier → company) and a sale (company → buyer)
+  // with product, qty, unit, rate. Products, quantities and AED rates are taken for the company and for every group
+  // company that appears as its supplier (it sold that product) or buyer (it bought it).
+  function readPSRegister(rows) {
+    const lc = (v) => String(v == null ? '' : v).toLowerCase().replace(/\s+/g, ' ').trim();
+    const hi = rows.findIndex((r) => r.some((v) => lc(v) === 'supplier') && r.some((v) => lc(v) === 'buyer') && r.some((v) => lc(v) === 'company'));
+    if (hi < 0) return null;
+    const H = rows[hi].map(lc), iS = H.indexOf('supplier'), iB = H.indexOf('buyer');
+    const col = (name, from, to) => { for (let k = from; k < to; k++) if (H[k] === name || H[k].startsWith(name)) return k; return -1; };
+    const P = { prod: col('product', iS, iB), qty: col('qty', iS, iB), unit: col('unit', iS, iB), usd: col('rate', iS, iB), aed: col('before vat', iS, iB) };
+    const S = { prod: col('product', iB, H.length), qty: col('qty', iB, H.length), unit: col('unit', iB, H.length), usd: col('rate', iB, H.length), aed: col('before vat', iB, H.length) };
+    const iCo = H.indexOf('company'), iKind = H.indexOf('kind');
+    const agg = new Map(), miss = new Set();   // key co|product → { co, name, unit, sellQ, sellV, buyQ, buyV, qtys, ch }
+    const add = (coId, side, name, unit, qty, aed, ch) => {
+      const k = coId + '|' + name; if (!agg.has(k)) agg.set(k, { co: coId, name, unit, sellQ: 0, sellV: 0, buyQ: 0, buyV: 0, qtys: [], ch: new Set() });
+      const a = agg.get(k); a[side + 'Q'] += qty; a[side + 'V'] += aed; a.qtys.push(qty); if (ch) a.ch.add(ch); if (!a.unit && unit) a.unit = unit;
+    };
+    let nRows = 0;
+    rows.slice(hi + 1).forEach((r) => {
+      const co = findCompany(r[iCo]); if (!co) { if (r[iCo]) miss.add(String(r[iCo])); return; }
+      const ch = String(r[iKind] || '').trim().toUpperCase(), kind = CHS.includes(ch) ? ch : '';
+      const leg = (L) => { const name = normProd(r[L.prod]), qty = num(r[L.qty]); if (!name || !qty || qty <= 0) return null; let aed = num(r[L.aed]); if (aed == null && num(r[L.usd]) != null) aed = num(r[L.usd]) * qty * 3.6725; if (aed == null || aed <= 0) return null; return { name, qty, aed, unit: normUnit(r[L.unit]) }; };
+      const buy = leg(P), sell = leg(S); if (!buy && !sell) return; nRows++;
+      if (sell) { add(co.id, 'sell', sell.name, sell.unit, sell.qty, sell.aed, kind); const b = findCompany(r[iB]); if (b && b.id !== co.id) add(b.id, 'buy', sell.name, sell.unit, sell.qty, sell.aed, ''); }
+      if (buy) { add(co.id, 'buy', buy.name, buy.unit, buy.qty, buy.aed, kind); const sp = findCompany(r[iS]); if (sp && sp.id !== co.id) add(sp.id, 'sell', buy.name, buy.unit, buy.qty, buy.aed, ''); }
+    });
+    // replace earlier register products of those companies; keep products typed in by hand
+    const cos = new Set([...agg.values()].map((a) => a.co)), m = 1 - (+state.plannerSettings.margin || 0);
+    state.productList = state.productList.filter((p) => !(p.src === 'P&S register' && cos.has(p.co)));
+    agg.forEach((a) => {
+      const q = a.qtys.slice().sort((x, y) => x - y), med = q[Math.floor(q.length / 2)];
+      const sellRate = a.sellQ ? a.sellV / a.sellQ : null, buyRate = a.buyQ ? a.buyV / a.buyQ : null;
+      const ex = state.productList.find((p) => p.co === a.co && normProd(p.name) === a.name); if (ex) return;   // a hand-made entry wins
+      state.productList.push({ id: uid(), co: a.co, name: a.name, unit: a.unit, rate: r2(sellRate != null ? sellRate : buyRate / m), buyRate: buyRate != null ? r2(buyRate) : null,
+        qty: med, channels: [...a.ch], category: '', src: 'P&S register', rateFrom: sellRate != null ? 'sold' : 'bought + margin', lines: a.qtys.length });
+    });
+    return { rows: nRows, products: agg.size, cos: cos.size, miss };
+  }
   async function importProducts() {
     const file = await pickFile('.xlsx,.xls,.csv'); if (!file) return;
+    const ps = await readSheets(file, PS_TAB);
+    if (Object.keys(ps).length) {
+      const r = readPSRegister(Object.values(ps)[0]);
+      if (!r) { toast('The P&S register tab has no Company / Supplier / Buyer header row.'); return; }
+      save(); render();
+      toast(`P&S register: ${r.rows} transactions read; ${r.products} products with rates for ${r.cos} group companies.${r.miss.size ? ' Not a group company: ' + [...r.miss].slice(0, 3).join(', ') : ''}`);
+      return;
+    }
     const sh = await readSheets(file); let n = 0, miss = new Set();
     Object.values(sh).forEach((rows) => {
       const t = findTable(rows, { co: opt(['company', 'group company']), name: ['product', 'item', 'description'], cat: opt(['category']), unit: opt(['unit', 'uom']), rate: ['rate', 'price', 'unit price'] }); if (!t) return;
