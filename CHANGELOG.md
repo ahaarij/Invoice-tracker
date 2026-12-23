@@ -2,6 +2,14 @@
 
 The version on screen (sidebar, under the app name) is the one in `app/version.js`. Every release is tagged `vX.Y.Z` in git.
 
+## v2.8.0 – 23 Dec 2026
+- Weekly targets differ week to week (fixed random weights per company) and still add up to the period's projection.
+- The plan places invoices following those weekly targets.
+- Only real invoices (confirmed, or added/changed by hand) move the targets: anything above a week's target comes off
+  the weeks after it.
+- Adding an invoice by hand, or raising an amount, takes the same amount off planned invoices later on.
+- Week-by-week table shows each week's sales target.
+
 ## v2.7.0 – 23 Dec 2026
 - Week by week inside the quarter: how many purchase and sale invoices to make each week, with values and status.
 - Click a week to see only that week's invoices; each company's list is grouped by week.

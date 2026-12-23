@@ -427,6 +427,56 @@
   function useCount(coId, ch, range, field) {
     const c = new Map(); state.invPlan.forEach((i) => { if (i.co === coId && i.channel === ch && inRange(i.date, range) && i[field]) c.set(ekey(i[field]), (c.get(ekey(i[field])) || 0) + 1); }); return c;
   }
+  // ---- weekly targets: each company's weeks get a fixed random weight (same on every screen and every reload),
+  // so targets differ week to week but add up to the period's projection
+  function seeded(str) { let h = 2166136261; for (let k = 0; k < str.length; k++) { h ^= str.charCodeAt(k); h = Math.imul(h, 16777619); } h >>>= 0; h = Math.imul(h ^ (h >>> 15), 2246822507) >>> 0; return (h % 100000) / 100000; }
+  const mondayOf = (d) => addDays(d, -((new Date(d + 'T00:00:00Z').getUTCDay() + 6) % 7));
+  function weekWeights(coId, range) {
+    return weeksOf(range).map(([a, b]) => {
+      const bd = businessDays(a < range[0] ? range[0] : a, b > range[1] ? range[1] : b).length;
+      return bd ? bd * (0.55 + 0.9 * seeded(coId + '|' + a)) : 0;
+    });
+  }
+  // sales target per week (net of VAT). Weeks already over keep their original target. From this week on, what is
+  // still to raise is shared by weight, week by week, and anything a week already has above its share (invoices added
+  // there) comes off the weeks after it.
+  function weeklySalesTargets(coId, p) {
+    const range = periodRange(p), weeks = weeksOf(range), w = weekWeights(coId, range), T = projFor(coId, null, p), W = w.reduce((a, b) => a + b, 0);
+    if (!T || !W) return weeks.map(() => 0);
+    // only real invoices move the targets: confirmed ones and ones added or changed by hand (the plan is there to meet them)
+    const have = weeks.map(([a, b]) => state.invPlan.filter((i) => i.co === coId && (i.status === 'confirmed' || i.manual) && i.date >= a && i.date <= b && inRange(i.date, range)).reduce((x, i) => x + (+i.net || 0), 0));
+    const out = [], first = weeks.findIndex(([, b]) => b >= TODAY);
+    let R = T, Wl = W;
+    weeks.forEach((_, k) => {
+      if (first < 0 || k < first) { out.push((T * w[k]) / W); R -= have[k]; Wl -= w[k]; return; }
+      const t = Wl > 0 ? Math.max(0, (R * w[k]) / Wl) : 0;
+      out.push(t); R -= Math.max(t, have[k]); Wl -= w[k];
+    });
+    return out;
+  }
+  // an invoice added or made bigger by hand: the same amount comes off planned invoices later on (same company and
+  // channel, picked at random), shrinking one or dropping whole ones, so the plan still adds up to the projection
+  function offsetFuture(inv, delta) {
+    let left = delta; if (!(left > 1)) return 0;
+    const cands = state.invPlan.filter((x) => x !== inv && x.co === inv.co && x.channel === inv.channel && x.status === 'suggested' && !x.manual && x.date > inv.date)
+      .map((x) => [Math.random(), x]).sort((a, b) => a[0] - b[0]).map((x) => x[1]);
+    const mn = Math.max(minSale(inv.co), 1000); let changed = 0;
+    for (const x of cands) {
+      if (left <= 1) break;
+      if (+x.net - left >= mn) { priceInvoice(x, +x.net - left); left = 0; changed++; break; }
+      left -= +x.net || 0; state.invPlan = state.invPlan.filter((y) => y !== x); changed++;
+    }
+    respace(inv.co);
+    return changed;
+  }
+  // a random sale day, weeks chosen by their weight
+  function weightedDay(coId, days, range) {
+    const weeks = weeksOf(range), w = weekWeights(coId, range), by = weeks.map(([a, b]) => days.filter((d) => d >= a && d <= b));
+    const ww = w.map((x, k) => (by[k].length ? x : 0)), tot = ww.reduce((a, b) => a + b, 0);
+    if (!tot) return pick(days);
+    let r = Math.random() * tot; for (let k = 0; k < ww.length; k++) { r -= ww[k]; if (r <= 0 && by[k].length) return pick(by[k]); }
+    return pick(days);
+  }
   function saleDays(range) {
     const lead = Math.max(0, +state.plannerSettings.leadDays || 0);
     return businessDays(...range).filter((d) => bizAdd(d, -lead) >= range[0]);
@@ -462,7 +512,7 @@
     const buyers = [...el.buyers].sort((a, b) => (bu.get(ekey(a)) || 0) - (bu.get(ekey(b)) || 0) || Math.random() - 0.5);
     const sups = [...el.suppliers].sort((a, b) => (su.get(ekey(a)) || 0) - (su.get(ekey(b)) || 0) || Math.random() - 0.5);
     const days = saleDays(planRange(p)); if (!days.length) return { n: 0, why: 'no business days left in the period' };
-    const dates = Array.from({ length: n }, () => pick(days)).sort();   // random dates inside the plan
+    const dates = Array.from({ length: n }, () => weightedDay(coId, days, periodRange(p))).sort();   // random dates, following the weekly targets
     let left = gap;
     for (let i = 0; i < n; i++) {
       const buyer = buyers[i % buyers.length], supplier = sups.length ? sups[i % sups.length] : '';
@@ -772,11 +822,12 @@
       <div class="figs simple"><div class="fig"><div class="l">Sales</div><div class="v">${cnt(every, false)}</div><div class="n">AED ${fmt(tot(every, false))}</div></div><div class="fig"><div class="l">Purchases</div><div class="v">${cnt(every, true)}</div><div class="n">AED ${fmt(tot(every, true))}</div></div><div class="fig"><div class="l">Sales target (before VAT)</div><div class="v">${fmtM(cos.reduce((a, c) => a + projFor(c.id, null, ui.period), 0))}</div><div class="n">from the Projection tab</div></div></div></div>`;
     // week by week: what has to be made when
     if (everyW.length) {
-      const thisWk = monday(TODAY);
+      const thisWk = monday(TODAY), wkT = weeks.map(() => 0);
+      cos.forEach((c) => { if (state.vatReg.length && !vatOk(c.name)) return; weeklySalesTargets(c.id, ui.period).forEach((v, k) => (wkT[k] += v)); });
       h += `<div class="card"><div class="card-head"><div><h2>Week by week</h2><p class="sub">How many purchase and sale invoices to make each week${cos.length === 1 ? '' : ', all companies shown'}. Click a week to see only its invoices below.</p></div>${ui.week ? `<button class="btn sm" data-ui-set="week=">Show all weeks</button>` : ''}</div>
-        <div class="tw"><table class="weeks"><thead><tr><th>Week</th><th>Dates</th><th class="num">Purchases</th><th class="num">Purchase value</th><th class="num">Sales</th><th class="num">Sales value</th><th>Status</th></tr></thead><tbody>
+        <div class="tw"><table class="weeks"><thead><tr><th>Week</th><th>Dates</th><th class="num">Sales target (before VAT)</th><th class="num">Purchases</th><th class="num">Purchase value</th><th class="num">Sales</th><th class="num">Sales value</th><th>Status</th></tr></thead><tbody>
         ${weeks.map(([a, b], k) => { const W = everyW.filter((l) => monday(l.d) === a); const pu = W.filter((l) => l.buy), sa = W.filter((l) => !l.buy), open = W.filter((l) => l.i.status === 'suggested').length;
-          return `<tr class="wkrow ${ui.week === a ? 'sel' : ''} ${a === thisWk ? 'now' : ''}" data-ui-set="week=${ui.week === a ? '' : a}"><td><b>Week ${k + 1}</b>${a === thisWk ? ' <span class="badge b-acc">This week</span>' : ''}</td><td class="small">${dLabel(a < range[0] ? range[0] : a)} – ${dLabel(b > range[1] ? range[1] : b)}</td>
+          return `<tr class="wkrow ${ui.week === a ? 'sel' : ''} ${a === thisWk ? 'now' : ''}" data-ui-set="week=${ui.week === a ? '' : a}"><td><b>Week ${k + 1}</b>${a === thisWk ? ' <span class="badge b-acc">This week</span>' : ''}</td><td class="small">${dLabel(a < range[0] ? range[0] : a)} – ${dLabel(b > range[1] ? range[1] : b)}</td><td class="num"><b>${fmt(wkT[k])}</b></td>
             <td class="num">${pu.length || '–'}</td><td class="num">${pu.length ? fmt(pu.reduce((x, l) => x + (+l.amt || 0), 0)) : ''}</td><td class="num">${sa.length || '–'}</td><td class="num">${sa.length ? fmt(sa.reduce((x, l) => x + (+l.amt || 0), 0)) : ''}</td>
             <td>${!W.length ? '<span class="muted small">Nothing</span>' : open ? `<span class="badge b-warn">${open} planned</span>` : `<span class="badge b-good">${I.check}All confirmed</span>`}</td></tr>`; }).join('')}
         </tbody></table></div></div>`;
@@ -813,9 +864,9 @@
     const thisWk = wk(TODAY), lead = Math.max(0, +S.leadDays || 0), m = 1 - (+S.margin || 0);
     const data = cos.map((c) => {
       const alloc = !state.vatReg.length || vatOk(c.name);
-      const rate = days.length && alloc ? projFor(c.id, null, ui.period) / days.length : 0;
-      const sT = weeks.map(() => 0), pT = weeks.map(() => 0), sA = weeks.map(() => 0), pA = weeks.map(() => 0), sP = weeks.map(() => 0), pP = weeks.map(() => 0);
-      days.forEach((d) => { sT[wk(d)] += rate; const pd = bizAdd(d, -lead), k = wk(pd); pT[k >= 0 ? k : 0] += rate * m; });
+      const sT = alloc ? weeklySalesTargets(c.id, ui.period) : weeks.map(() => 0), pT = weeks.map(() => 0), sA = weeks.map(() => 0), pA = weeks.map(() => 0), sP = weeks.map(() => 0), pP = weeks.map(() => 0);
+      // purchases: each day's share of its week's sales target, bought lead days earlier
+      weeks.forEach(([a, b], k) => { const ds = days.filter((d) => d >= a && d <= b); ds.forEach((d) => { const j = wk(bizAdd(d, -lead)); pT[j >= 0 ? j : 0] += (sT[k] / ds.length) * m; }); });
       let stockIssue = 0;
       state.invPlan.forEach((i) => {
         if (i.co !== c.id) return;
@@ -839,7 +890,7 @@
       return rows + `<tr class="tot"><td>Total</td>${T.map((v, k) => cell(v[0], v[1], v[2], k)).join('')}${cell(tt[0], tt[1], tt[2], -1)}</tr>`;
     };
     const issues = data.reduce((a, d) => a + d.stockIssue, 0);
-    return `<div class="card"><div class="card-head"><div><h2>Sales targets by week, ${periodLabel(ui.period)}</h2><p class="sub">Target in bold; below it, confirmed sales, plus suggested in grey. Net of VAT. Green = target met; red = a past week that fell short.</p></div></div>
+    return `<div class="card"><div class="card-head"><div><h2>Sales targets by week, ${periodLabel(ui.period)}</h2><p class="sub">Target in bold; below it, confirmed sales, plus planned in grey. Net of VAT. Weekly targets vary at random but add up to the period's projection; when a week gets more invoices than its target, the extra comes off the weeks after it. Green = target met; red = a past week that fell short.</p></div></div>
       <div class="tw"><table class="weekly">${head}<tbody>${table('sT', 'sA', 'sP')}</tbody></table></div></div>
       <div class="card"><div class="card-head"><div><h2>Purchase targets by week ${issues ? `<span class="badge b-bad">${issues} invoices sold before bought</span>` : '<span class="badge b-good">Stock always bought before it is sold</span>'}</h2><p class="sub">Purchases are planned ${lead} business days before the sales they supply, at sales × (1 − GP margin ${pct(+S.margin, 1)}). Below the target: confirmed purchases, plus suggested in grey.</p></div></div>
       <div class="tw"><table class="weekly">${head}<tbody>${table('pT', 'pA', 'pP')}</tbody></table></div></div>`;
@@ -1289,7 +1340,7 @@
       'del-inv'() { state.invPlan = state.invPlan.filter((i) => i !== inv); save(); render(); },
       'add-inv'() {
         const el = eligible(ui.invCo, ui.ch), r = planRange(ui.period), d = businessDays(r[0], r[1])[0] || r[0];
-        const i = { id: uid(), co: ui.invCo, channel: ui.ch, status: 'suggested', date: d, invNo: '', buyer: el.buyers[0] || '', supplier: el.suppliers[0] || '', productId: '', product: '', qty: null, rate: null, net: 0, creditDays: creditFor(ui.invCo, 'B', el.buyers[0]), purchaseCredit: creditFor(ui.invCo, 'S', el.suppliers[0]), note: '' };
+        const i = { id: uid(), manual: true, co: ui.invCo, channel: ui.ch, status: 'suggested', date: d, invNo: '', buyer: el.buyers[0] || '', supplier: el.suppliers[0] || '', productId: '', product: '', qty: null, rate: null, net: 0, creditDays: creditFor(ui.invCo, 'B', el.buyers[0]), purchaseCredit: creditFor(ui.invCo, 'S', el.suppliers[0]), note: '' };
         state.invPlan.push(priceInvoice(i)); schedule(i); save(); render();
       },
       'export-inv'() {
@@ -1334,7 +1385,7 @@
     if (d.pc) { const P = pc(tr.dataset.cid); P[d.pc] = num(t.value); save(); render(); return; }
     if (d.base) { const P = pc(ui.projCo), q = tr.dataset.q; P.base[q] = P.base[q] || {}; P.base[q][d.base] = num(t.value) || 0; save(); render(); return; }
     if (d.i) {
-      const inv = state.invPlan.find((x) => x.id === tr.dataset.iid); const f = d.i;
+      const inv = state.invPlan.find((x) => x.id === tr.dataset.iid); const f = d.i, before = +inv.net || 0;
       if (f === 'productId') { const p = state.productList.find((x) => x.id === t.value); inv.productId = t.value; if (p) { inv.product = p.name; inv.unit = p.unit || ''; priceInvoice(inv, +inv.net || 0); } }
       else if (f === 'qty' || f === 'rate' || f === 'net' || f === 'creditDays') { inv[f] = num(t.value); priceInvoice(inv); }
       else { inv[f] = t.value; if (f === 'buyer') inv.creditDays = creditFor(inv.co, 'B', inv.buyer); if (f === 'supplier') { inv.purchaseCredit = creditFor(inv.co, 'S', inv.supplier); priceInvoice(inv); } }
@@ -1343,6 +1394,11 @@
       if (f === 'date') { inv.pdManual = false; inv.payManual = false; }
       if (['date', 'purchaseDate', 'creditDays', 'buyer', 'supplier', 'payBy'].includes(f)) { schedule(inv); respace(inv.co); }
       if (f === 'date' && !inRange(inv.date, periodRange(ui.period))) toast('The date is outside the period shown; the invoice moves to its own period.');
+      if (['qty', 'rate', 'net', 'productId'].includes(f)) {
+        inv.manual = true;
+        const delta = (+inv.net || 0) - before;
+        if (delta > 1) { const n = offsetFuture(inv, delta); if (n) toast(`AED ${fmt(delta)} taken off ${n} planned invoice${n > 1 ? 's' : ''} later on, so the plan still matches the projection.`); }
+      }
       save(); render();
     }
   });
