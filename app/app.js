@@ -5,6 +5,7 @@
 (function () {
   'use strict';
   const $ = (s, r) => (r || document).querySelector(s);
+  const $$ = (s, r) => [...(r || document).querySelectorAll(s)];
 
   // ================================================================ state
   const defaultSettings = () => ({
@@ -142,6 +143,25 @@
   const coName = (id) => (coById(id) || {}).name || '–';
   const short = (n) => String(n || '').replace(/ General Trading| Trading| LLC| L\.L\.C|-FZ| FZE/g, '').trim();
   const isGroup = (party) => state.groupCos.some((c) => ekey(c.name) === ekey(party));
+  const SV = (d, w = 1.7) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
+  const I = {
+    map: SV('<circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M8 7.5l3 8M16 7.5l-3 8M8.5 6h7"/>'),
+    chart: SV('<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>'),
+    doc: SV('<path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5M10 13h6M10 17h6"/>'),
+    bank: SV('<path d="M3 10l9-6 9 6M5 10v8M9.5 10v8M14.5 10v8M19 10v8M3 21h18"/>'),
+    lock: SV('<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7.5a4 4 0 018 0V11"/>', 2),
+    unlock: SV('<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7.5a4 4 0 017.6-1.8"/>', 2),
+    shuffle: SV('<path d="M3 7h3.5c4 0 6 10 10.5 10H21M3 17h3.5c1.6 0 2.8-1.6 3.8-3.6M13.6 9.6C14.6 8 15.7 7 17 7h4M18 4l3 3-3 3M18 14l3 3-3 3"/>', 1.9),
+    check: SV('<path d="M5 12.5l4.5 4.5L19 7.5"/>', 2.4),
+    x: SV('<path d="M6 6l12 12M18 6L6 18"/>', 2.2),
+    plus: SV('<path d="M12 5v14M5 12h14"/>', 2.2),
+    up: SV('<path d="M12 16V4M7 9l5-5 5 5M5 20h14"/>'),
+    down: SV('<path d="M12 4v12M7 11l5 5 5-5M5 20h14"/>'),
+    alert: SV('<path d="M12 3l10 18H2z"/><path d="M12 10v5M12 18v.01"/>', 1.9),
+    info: SV('<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.01"/>', 1.9),
+    xc: SV('<circle cx="12" cy="12" r="9"/><path d="M9 9l6 6M15 9l-6 6"/>', 1.9),
+    logo: SV('<path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5M10 14l2 2 4-4"/>', 2),
+  };
   const CH = { VAT: 'VAT invoices', BL: 'BL invoices (export)', HK: 'HK to HK' };
   const CHS = ['VAT', 'BL', 'HK'];
   const REG = ['UAE', 'HK', 'Other', 'Unknown'];
@@ -368,7 +388,7 @@
 
   // ================================================================ UI state
   const ui = { tab: 'mapping', co: null, mapView: 'company', unlocked: {}, showFlags: false, projCo: null, period: 'Q1', ch: 'VAT', invCo: '', recFilter: 'open', bank: null, armed: null, showSettled: false };
-  const TABS = [['mapping', 'Buyer–supplier mapping'], ['projection', 'Projection'], ['invoices', 'Invoice planning'], ['recon', 'Reconciliation & credit']];
+  const TABS = [['mapping', 'Buyer–supplier mapping', 'map'], ['projection', 'Projection', 'chart'], ['invoices', 'Invoice planning', 'doc'], ['recon', 'Reconciliation & credit', 'bank']];
   const arm = (key) => { if (ui.armed === key) { ui.armed = null; return true; } ui.armed = key; render(); toast('Click again to confirm.'); setTimeout(() => { if (ui.armed === key) { ui.armed = null; render(); } }, 4000); return false; };
 
   function render() {
@@ -376,26 +396,28 @@
     const f = flags(), errs = f.list.filter((x) => x.lvl === 'err').length + f.list.filter((x) => x.lvl === 'warn').length;
     const rem = reminders().filter((r) => r.balance > 0.5 && r.days <= 7).length;
     const badge = { mapping: errs ? `<span class="cnt bad">${errs}</span>` : '', recon: rem ? `<span class="cnt bad">${rem}</span>` : '', invoices: (() => { const n = state.invPlan.filter((i) => i.status === 'suggested').length; return n ? `<span class="cnt">${n}</span>` : ''; })() };
-    $('#nav').innerHTML = TABS.map(([k, l]) => `<button data-tab="${k}" class="${ui.tab === k ? 'on' : ''}"><span>${l}</span>${badge[k] || ''}</button>`).join('');
+    $('#nav').innerHTML = TABS.map(([k, l, ic]) => `<button data-tab="${k}" class="${ui.tab === k ? 'on' : ''}">${I[ic]}<span class="l">${l}</span>${badge[k] || ''}</button>`).join('');
     const nConf = state.invPlan.filter((i) => i.status === 'confirmed').length;
-    $('#sidefoot').innerHTML = `${state.groupCos.length} companies · ${state.partyMap.length} mapping rows<br>${nConf} invoices confirmed<br>` +
-      (Store.mode === 'server' ? `Shared on the server · <span id="save-status" style="${saveStatus[1] ? 'color:#ff9b8f' : ''}">${saveStatus[0]}</span><br>${esc(Store.user)} · <a href="/account" style="color:inherit">Account</a>${Store.admin ? ' · <a href="/users" style="color:inherit">Users</a>' : ''} · <a href="#" data-act="logout" style="color:inherit">Log out</a>`
-        : 'Data stays in this browser.<br><a href="#" data-act="backup" style="color:inherit">Download backup</a> · <a href="#" data-act="restore" style="color:inherit">Restore</a>');
+    $('#sidefoot').innerHTML = `${state.groupCos.length} companies, ${state.partyMap.length} mapping rows<br>${nConf} invoices confirmed<br><br>` +
+      (Store.mode === 'server' ? `Signed in as <b>${esc(Store.user)}</b> &nbsp;<span id="save-status" style="${saveStatus[1] ? 'color:var(--bad)' : ''}">${saveStatus[0]}</span><br><a href="/account">Account</a>${Store.admin ? ' &nbsp; <a href="/users">Users</a>' : ''} &nbsp; <a href="#" data-act="logout">Log out</a>`
+        : 'Data stays in this browser.<br><a href="#" data-act="backup">Download backup</a> &nbsp; <a href="#" data-act="restore">Restore</a>');
     const v = $('#view');
     if (ui.tab === 'mapping') { $('#top').innerHTML = topBar('Buyer–supplier mapping'); v.innerHTML = viewMapping(); }
     else if (ui.tab === 'projection') { $('#top').innerHTML = topBar('Projection'); v.innerHTML = viewProjection(); }
     else if (ui.tab === 'invoices') { $('#top').innerHTML = topBar('Invoice planning', true); v.innerHTML = viewInvoices(); }
     else { $('#top').innerHTML = topBar('Reconciliation & credit', true); v.innerHTML = viewRecon(); }
+    requestAnimationFrame(() => $$('.rings circle[data-off]').forEach((c) => (c.style.strokeDashoffset = c.dataset.off)));
   }
+  window.addEventListener('scroll', () => $('#top').classList.toggle('scrolled', window.scrollY > 4), { passive: true });
   function periodOpts() {
     const ps = ['Y', ...QS, ...Array.from({ length: 12 }, (_, i) => 'M' + String(i + 1).padStart(2, '0'))];
     return ps.map((p) => `<option value="${p}" ${ui.period === p ? 'selected' : ''}>${periodLabel(p)}</option>`).join('');
   }
   function coOpts(sel, blank) { return (blank != null ? `<option value="">${esc(blank)}</option>` : '') + state.groupCos.map((c) => `<option value="${c.id}" ${c.id === sel ? 'selected' : ''}>${esc(c.name)}</option>`).join(''); }
   function topBar(title, withPeriod) {
-    return `<h1>${title}</h1>` + (withPeriod ? `<label class="ctl">Company <select data-ui="invCo">${coOpts(ui.invCo, 'All companies')}</select></label><label class="ctl">Period <select data-ui="period">${periodOpts()}</select></label>` : '');
+    return `<h1>${title}</h1>` + (withPeriod ? `<select data-ui="invCo" aria-label="Company">${coOpts(ui.invCo, 'All companies')}</select><select data-ui="period" aria-label="Period">${periodOpts()}</select>` : '');
   }
-  const empty = (h, p, btn) => `<div class="card empty"><h3>${h}</h3><p>${p}</p>${btn || ''}</div>`;
+  const empty = (h, p, btn) => `<div class="card empty">${I.doc.replace('<svg', '<svg class="big"')}<h3>${h}</h3><p>${p}</p>${btn || ''}</div>`;
 
   // ---------------------------------------------------------------- view: mapping
   function viewMapping() {
@@ -403,31 +425,30 @@
     const f = flags();
     if (!ui.co || !coById(ui.co)) ui.co = state.groupCos[0].id;
     const nE = f.list.filter((x) => x.lvl === 'err').length, nW = f.list.filter((x) => x.lvl === 'warn').length, nI = f.list.filter((x) => x.lvl === 'info').length;
-    let h = `<div class="row" style="margin-bottom:14px">
-      <div class="seg"><button data-ui-set="mapView=company" class="${ui.mapView === 'company' ? 'on' : ''}">Company view</button><button data-ui-set="mapView=matrix" class="${ui.mapView === 'matrix' ? 'on' : ''}">Repeat matrix</button></div>
-      <span class="badge ${nE ? 'b-bad' : 'b-good'}">${nE} errors</span><span class="badge ${nW ? 'b-warn' : 'b-good'}">${nW} warnings</span><span class="badge b-n">${nI} notes</span>
-      <button class="btn sm" data-act="toggle-flags">${ui.showFlags ? 'Hide' : 'Show'} all checks</button>
-      <span style="flex:1"></span>
-      <button class="btn" data-act="import-map">Load mapping workbook</button><button class="btn" data-act="import-products">Load product list</button><button class="btn" data-act="export-map">Export mapping</button></div>`;
+    let h = `<div class="toolbar">
+      <div class="seg"><button data-ui-set="mapView=company" class="${ui.mapView === 'company' ? 'on' : ''}">Companies</button><button data-ui-set="mapView=matrix" class="${ui.mapView === 'matrix' ? 'on' : ''}">Repeat matrix</button></div>
+      <button class="btn sm" data-act="toggle-flags" title="${ui.showFlags ? 'Hide' : 'Show'} every check">${nE ? `<span class="badge b-bad">${I.xc}${nE} ${nE === 1 ? 'error' : 'errors'}</span>` : `<span class="badge b-good">${I.check}No errors</span>`}${nW ? `<span class="badge b-warn">${I.alert}${nW} ${nW === 1 ? 'warning' : 'warnings'}</span>` : ''}<span class="badge b-n">${nI} notes</span></button>
+      <span class="sp"></span>
+      <button class="btn" data-act="import-map">${I.down}Load mapping</button><button class="btn" data-act="import-products">${I.down}Load products</button><button class="btn" data-act="export-map">${I.up}Export</button></div>`;
     if (ui.showFlags) h += flagsCard(f);
     if (ui.mapView === 'matrix') return h + matrixCard(f);
     const c = coById(ui.co), locked = c.frozen && !ui.unlocked[c.id];
-    h += `<div class="layout"><div class="colist">${state.groupCos.map((x) => { const b = f.byCo[x.id] || {}; return `<button data-ui-set="co=${x.id}" class="${x.id === ui.co ? 'on' : ''}"><span class="nm" title="${esc(x.name)}">${esc(x.name)}</span>${x.frozen ? '<span class="lock" title="Finalized list">🔒</span>' : ''}${x.isNew ? '<span class="badge b-acc">new</span>' : ''}${b.err ? `<span class="badge b-bad">${b.err}</span>` : ''}${b.warn ? `<span class="badge b-warn">${b.warn}</span>` : ''}</button>`; }).join('')}
-      <div style="padding:10px"><input type="text" placeholder="New group company name" id="new-co" class="wide-in"><button class="btn sm" data-act="add-co" style="margin-top:6px">Add group company</button></div></div><div>`;
+    h += `<div class="layout"><div class="colist">${state.groupCos.map((x) => { const b = f.byCo[x.id] || {}; return `<button data-ui-set="co=${x.id}" class="${x.id === ui.co ? 'on' : ''}"><span class="nm" title="${esc(x.name)}">${esc(x.name)}</span>${x.frozen ? `<span class="lock" title="Finalized list">${I.lock}</span>` : ''}${x.isNew ? '<span class="badge b-acc">new</span>' : ''}${b.err ? `<span class="badge b-bad">${b.err}</span>` : ''}${b.warn ? `<span class="badge b-warn">${b.warn}</span>` : ''}</button>`; }).join('')}
+      <div class="add"><input type="text" placeholder="Add a group company" id="new-co" class="wide-in"><button class="btn icon pri" data-act="add-co" title="Add group company">${I.plus}</button></div></div><div>`;
     const mine = state.partyMap.filter((m) => m.co === c.id), cf = f.list.filter((x) => x.co === c.id);
     const cnt = (role, reg) => mine.filter((m) => m.role === role && m.region === reg).length;
-    h += `<div class="card"><div class="card-head"><div><h2>${esc(c.name)} ${c.frozen ? '<span class="badge b-acc">🔒 Finalized – must not change</span>' : ''}</h2>
-      <p class="sub">TIN ${esc(c.tin || '–')} · Buyers: UAE ${cnt('B', 'UAE')} · HK ${cnt('B', 'HK')} · other ${cnt('B', 'Other') + cnt('B', 'Unknown')} &nbsp;|&nbsp; Suppliers: UAE ${cnt('S', 'UAE')} · HK ${cnt('S', 'HK')} · other ${cnt('S', 'Other') + cnt('S', 'Unknown')}</p></div>
+    h += `<div class="card"><div class="card-head"><div><h2>${esc(c.name)} ${c.frozen ? `<span class="badge b-acc">${locked ? I.lock : I.unlock}${locked ? 'Finalized, locked' : 'Finalized, unlocked'}</span>` : ''}</h2></div>
       <div class="actions">${c.frozen ? `<button class="btn sm ${ui.armed === 'unlock' ? 'danger arm' : ''}" data-act="lock">${locked ? 'Unlock to edit' : 'Lock again'}</button>` : ''}
       <button class="btn sm" data-act="freeze">${c.frozen ? 'Remove finalized status' : 'Mark as finalized'}</button>
-      ${locked ? '' : '<button class="btn sm" data-act="add-row" data-role="B">+ Buyer</button><button class="btn sm" data-act="add-row" data-role="S">+ Supplier</button>'}
+      ${locked ? '' : `<button class="btn sm" data-act="add-row" data-role="B">${I.plus}Buyer</button><button class="btn sm" data-act="add-row" data-role="S">${I.plus}Supplier</button>`}
       <button class="btn sm danger ${ui.armed === 'del-co' ? 'arm' : ''}" data-act="del-co">Delete company</button></div></div>`;
-    if (cf.length) h += `<div class="note ${cf.some((x) => x.lvl !== 'info') ? 'warn' : ''}">${cf.map((x) => `<span class="flag ${x.lvl}">${x.lvl === 'err' ? '✖' : x.lvl === 'warn' ? '⚠' : 'ℹ'} ${esc(x.party ? x.party + ': ' : '')}${esc(x.msg)}</span>`).join('')}</div>`;
+    h += `<div class="sumline"><span>TIN <b>${esc(c.tin || '–')}</b></span><span>Buyers <b>${cnt('B', 'UAE')}</b> UAE, <b>${cnt('B', 'HK')}</b> HK, <b>${cnt('B', 'Other') + cnt('B', 'Unknown')}</b> other</span><span>Suppliers <b>${cnt('S', 'UAE')}</b> UAE, <b>${cnt('S', 'HK')}</b> HK, <b>${cnt('S', 'Other') + cnt('S', 'Unknown')}</b> other</span></div>`;
+    if (cf.length) h += `<div class="note ${cf.some((x) => x.lvl !== 'info') ? 'warn' : ''}">${cf.map((x) => `<span class="flag ${x.lvl}">${esc(x.party ? x.party + ': ' : '')}${esc(x.msg)}</span>`).join('')}</div>`;
     h += `<datalist id="parties">${[...f.use.values()].map((u) => `<option value="${esc(u.name)}">`).join('')}</datalist>
-      <div class="tw"><table><thead><tr><th>Role</th><th>Region</th><th>Country</th><th style="min-width:280px">Party</th><th>Product</th><th>Contact</th><th class="num">Credit days</th><th>Basis</th><th></th></tr></thead><tbody>`;
+      <div class="tw"><table class="map"><thead><tr><th>Role</th><th>Region</th><th>Country</th><th style="min-width:280px">Party</th><th>Product</th><th>Contact</th><th class="num">Credit days</th><th>Basis</th><th></th></tr></thead><tbody>`;
     ['B', 'S'].forEach((role) => {
       const rows = mine.filter((m) => m.role === role).sort((a, b) => REG.indexOf(a.region) - REG.indexOf(b.region));
-      h += `<tr class="grp"><td colspan="9">${role === 'B' ? 'Buyers – we sell to' : 'Suppliers – we buy from'} · ${rows.length}</td></tr>`;
+      h += `<tr class="grp"><td colspan="9">${role === 'B' ? 'Buyers' : 'Suppliers'} <span class="muted" style="font-weight:400">${role === 'B' ? 'we sell to' : 'we buy from'}, ${rows.length}</span></td></tr>`;
       rows.forEach((m) => {
         const fl = f.byRow[m.id] || [], cls = fl.some((x) => x.lvl === 'err') ? 'err' : fl.some((x) => x.lvl === 'warn') ? 'warn' : '';
         const dis = locked ? 'disabled' : '';
@@ -437,7 +458,7 @@
           <td><input data-m="party" value="${esc(m.party)}" list="parties" ${dis}>${fl.map((x) => `<span class="flag ${x.lvl}">${esc(x.msg)}</span>`).join('')}${isGroup(m.party) ? '<span class="flag info">group company</span>' : ''}</td>
           <td><input data-m="product" value="${esc(m.product)}" ${dis}></td><td><input data-m="contact" value="${esc(m.contact)}" ${dis}></td>
           <td><input type="number" data-m="creditDays" value="${esc(m.creditDays)}" placeholder="${role === 'B' ? state.plannerSettings.saleCredit : state.plannerSettings.purchaseCredit}" ${dis} style="width:80px;min-width:70px"></td>
-          <td class="small muted">${esc(m.basis || '')}</td><td>${locked ? '' : `<button class="btn sm danger" data-act="del-row">✕</button>`}</td></tr>`;
+          <td class="small muted wrap">${esc(m.basis || '')}</td><td>${locked ? '' : `<button class="btn icon danger" data-act="del-row" title="Remove row">${I.x}</button>`}</td></tr>`;
       });
     });
     h += `</tbody></table></div></div>` + productsCard(c) + `</div></div>`;
@@ -467,8 +488,8 @@
   }
   function productsCard(c) {
     const ps = state.productList.filter((p) => p.co === c.id);
-    return `<div class="card"><div class="card-head"><div><h2>Products & rates</h2><p class="sub">Used to build suggested invoices (quantity × rate). Load a list for all companies with "Load product list" (columns: Company, Product, Unit, Rate).</p></div><button class="btn sm" data-act="add-prod">+ Product</button></div>
-      <div class="tw"><table><thead><tr><th>Product</th><th>Category</th><th>Unit</th><th class="num">Rate (AED, excl. VAT)</th><th></th></tr></thead><tbody>${ps.map((p) => `<tr data-pid="${p.id}"><td><input data-p="name" value="${esc(p.name)}"></td><td><input data-p="category" value="${esc(p.category)}"></td><td><input data-p="unit" value="${esc(p.unit)}" style="width:80px"></td><td><input type="number" step="0.01" data-p="rate" value="${esc(p.rate)}"></td><td><button class="btn sm danger" data-act="del-prod">✕</button></td></tr>`).join('') || '<tr><td colspan="5" class="muted">No products yet. Invoices are suggested by amount only.</td></tr>'}</tbody></table></div></div>`;
+    return `<div class="card"><div class="card-head"><div><h2>Products & rates</h2><p class="sub">Used to build suggested invoices (quantity × rate). Load a list for all companies with "Load product list" (columns: Company, Product, Unit, Rate).</p></div><button class="btn sm" data-act="add-prod">${I.plus}Product</button></div>
+      <div class="tw"><table><thead><tr><th>Product</th><th>Category</th><th>Unit</th><th class="num">Rate (AED, excl. VAT)</th><th></th></tr></thead><tbody>${ps.map((p) => `<tr data-pid="${p.id}"><td><input data-p="name" value="${esc(p.name)}"></td><td><input data-p="category" value="${esc(p.category)}"></td><td><input data-p="unit" value="${esc(p.unit)}" style="width:80px"></td><td><input type="number" step="0.01" data-p="rate" value="${esc(p.rate)}"></td><td><button class="btn icon danger" data-act="del-prod" title="Remove product">${I.x}</button></td></tr>`).join('') || '<tr><td colspan="5" class="muted">No products yet. Invoices are suggested by amount only.</td></tr>'}</tbody></table></div></div>`;
   }
 
   // ---------------------------------------------------------------- view: projection
@@ -515,14 +536,23 @@
       return { pj, conf, sug, gap: pj - conf };
     };
     const t = rowFor(null), el = timeGone(range);
-    const st = (r) => (!r.pj ? '<span class="badge b-n">No projection</span>' : r.conf >= r.pj - 1 ? '<span class="badge b-good">Projection met</span>' : r.conf / r.pj >= el ? '<span class="badge b-good">On track</span>' : r.conf / r.pj >= el * 0.85 ? '<span class="badge b-warn">Slightly behind</span>' : '<span class="badge b-bad">Behind – raise more</span>');
-    return `<div class="card"><div class="card-head"><div><h2>Invoices raised vs projection · ${esc(ui.invCo ? coName(ui.invCo) : 'all companies')} · ${periodLabel(ui.period)}</h2><p class="sub">Only confirmed invoices count as raised. Suggested invoices are a plan until you confirm them. Amounts are net of VAT. Time gone in the period: ${pct(el, 0)}.</p></div>${st(t)}</div>
-      <div class="bigtot"><div class="kpi"><div class="l">Projection</div><div class="v">${fmtM(t.pj)}</div><div class="n">AED ${fmt(t.pj)}</div></div>
-      <div class="kpi ${t.pj && t.conf >= t.pj - 1 ? 'good' : ''}"><div class="l">Raised (confirmed)</div><div class="v">${fmtM(t.conf)}</div><div class="n">${pct(t.pj ? t.conf / t.pj : null)} of projection</div></div>
-      <div class="kpi"><div class="l">Suggested, not confirmed</div><div class="v">${fmtM(t.sug)}</div><div class="n">raised + suggested: ${pct(t.pj ? (t.conf + t.sug) / t.pj : null)}</div></div>
-      <div class="kpi ${t.gap > 1 ? 'bad' : 'good'}"><div class="l">${t.gap > 1 ? 'Still to raise' : 'Above projection'}</div><div class="v">${fmtM(Math.abs(t.gap))}</div><div class="n">gap after suggestions: ${fmtM(Math.max(0, t.gap - t.sug))}</div></div></div>
-      <div style="margin-top:12px"><div class="chrow h"><div>Channel</div><div>Projection</div><div>Raised</div><div>Suggested</div><div>Still to raise</div><div>Raised vs projection</div></div>
-      ${CHS.map((ch) => { const r = rowFor(ch); return `<div class="chrow"><div>${CH[ch]}</div><div>${fmt(r.pj)}</div><div>${fmt(r.conf)}</div><div>${fmt(r.sug)}</div><div class="${r.gap > 1 ? 'bad' : ''}" style="${r.gap > 1 ? 'color:var(--bad)' : ''}">${fmt(Math.max(0, r.gap))}</div><div>${meter(r.pj ? r.conf / r.pj : null, el)}</div></div>`; }).join('')}</div></div>`;
+    const st = (r) => (!r.pj ? '<span class="badge b-n">No projection</span>' : r.conf >= r.pj - 1 ? '<span class="badge b-good">Projection met</span>' : r.conf / r.pj >= el ? '<span class="badge b-good">On track</span>' : r.conf / r.pj >= el * 0.85 ? '<span class="badge b-warn">Slightly behind</span>' : '<span class="badge b-bad">Behind, raise more</span>');
+    const rows = CHS.map((ch) => [ch, rowFor(ch)]), COL = { VAT: 'var(--ring-vat)', BL: 'var(--ring-bl)', HK: 'var(--ring-hk)' };
+    // one ring per channel: solid = raised, faint = raised + suggested
+    const rings = rows.map(([ch, r], k) => {
+      const rad = 86 - k * 19, C = 2 * Math.PI * rad, fr = (x) => (r.pj ? Math.min(1, x / r.pj) : 0);
+      const arc = (f, op) => `<circle cx="98" cy="98" r="${rad}" stroke="${COL[ch]}" stroke-width="15" stroke-opacity="${op}" stroke-dasharray="${C.toFixed(1)}" style="stroke-dashoffset:${C.toFixed(1)}" data-off="${(C * (1 - f)).toFixed(1)}"/>`;
+      return `<circle cx="98" cy="98" r="${rad}" stroke="${COL[ch]}" stroke-width="15" stroke-opacity=".13"/>${arc(fr(r.conf + r.sug), 0.32)}${arc(fr(r.conf), 1)}`;
+    }).join('');
+    const tp = t.pj ? t.conf / t.pj : null;
+    return `<div class="card"><div class="card-head"><div><h2>${esc(ui.invCo ? coName(ui.invCo) : 'All companies')}, ${periodLabel(ui.period)} ${st(t)}</h2><p class="sub">Only confirmed invoices count as raised; suggestions are a plan until confirmed. Net of VAT. ${pct(el, 0)} of the period has gone.</p></div></div>
+      <div class="hero"><div class="rings" role="img" aria-label="Raised vs projection: ${pct(tp, 0)}"><svg viewBox="0 0 196 196">${rings}</svg><div class="c"><b>${tp == null ? '–' : pct(tp, 0)}</b><span>raised</span></div></div>
+      <div><div class="figs"><div class="fig"><div class="l">Projection</div><div class="v">${fmtM(t.pj)}</div><div class="n">AED ${fmt(t.pj)}</div></div>
+      <div class="fig ${t.pj && t.conf >= t.pj - 1 ? 'good' : ''}"><div class="l">Raised</div><div class="v">${fmtM(t.conf)}</div><div class="n">AED ${fmt(t.conf)}</div></div>
+      <div class="fig"><div class="l">Suggested</div><div class="v">${fmtM(t.sug)}</div><div class="n">with raised: ${pct(t.pj ? (t.conf + t.sug) / t.pj : null, 0)}</div></div>
+      <div class="fig ${t.gap > 1 ? 'bad' : 'good'}"><div class="l">${t.gap > 1 ? 'Still to raise' : 'Above projection'}</div><div class="v">${fmtM(Math.abs(t.gap))}</div><div class="n">after suggestions: ${fmtM(Math.max(0, t.gap - t.sug))}</div></div></div>
+      <div class="chans"><div class="chrow h"><div></div><div>Projection</div><div>Raised</div><div>Suggested</div><div>Still to raise</div><div>Raised vs projection</div></div>
+      ${rows.map(([ch, r]) => `<div class="chrow"><div><span class="dot" style="background:${COL[ch]}"></span>${CH[ch]}</div><div>${fmt(r.pj)}</div><div>${fmt(r.conf)}</div><div>${fmt(r.sug)}</div><div class="${r.gap > 1 ? 'short' : ''}">${fmt(Math.max(0, r.gap))}</div><div>${meter(r.pj ? r.conf / r.pj : null, el)}</div></div>`).join('')}</div></div></div></div>`;
   }
   function timeGone([a, b]) { if (TODAY < a) return 0; if (TODAY > b) return 1; return (daysBetween(a, TODAY) + 1) / (daysBetween(a, b) + 1); }
   function meter(p, elapsed) {
@@ -536,32 +566,32 @@
     const range = periodRange(ui.period), cos = scopeCos().map((c) => c.id), all = !ui.invCo;
     const inv = state.invPlan.filter((i) => cos.includes(i.co) && inRange(i.date, range));
     let h = totalsCard();
-    h += `<div class="tabs2">${CHS.map((ch) => `<button data-ui-set="ch=${ch}" class="${ui.ch === ch ? 'on' : ''}">${CH[ch]}<span class="cnt">${inv.filter((i) => i.channel === ch).length}</span></button>`).join('')}</div>`;
+    h += `<div class="seg lg">${CHS.map((ch) => `<button data-ui-set="ch=${ch}" class="${ui.ch === ch ? 'on' : ''}">${CH[ch]}<span class="cnt">${inv.filter((i) => i.channel === ch).length}</span></button>`).join('')}</div>`;
     const list = inv.filter((i) => i.channel === ui.ch).sort((a, b) => a.date.localeCompare(b.date) || coName(a.co).localeCompare(coName(b.co)));
     const nS = list.filter((i) => i.status === 'suggested').length;
-    h += `<div class="card"><div class="card-head"><div><h2>${CH[ui.ch]} · ${periodLabel(ui.period)}</h2><p class="sub">${ui.ch === 'VAT' ? 'Sales to UAE buyers with 5% VAT; supply from UAE suppliers.' : ui.ch === 'BL' ? 'Zero-rated exports with a bill of lading to overseas buyers; supply from UAE suppliers.' : 'Hong Kong buyer and Hong Kong supplier; outside UAE VAT.'} Buyers and suppliers come from the mapping only. 🔀 picks another buyer, supplier, product and date for one invoice.</p></div>
+    h += `<div class="card"><div class="card-head"><div><h2>${CH[ui.ch]}</h2><p class="sub">${ui.ch === 'VAT' ? 'Sales to UAE buyers with 5% VAT; supply from UAE suppliers.' : ui.ch === 'BL' ? 'Zero-rated exports with a bill of lading to overseas buyers; supply from UAE suppliers.' : 'Hong Kong buyer and Hong Kong supplier; outside UAE VAT.'} Buyers and suppliers come from the mapping only. The shuffle button picks another buyer, supplier, product and date for one invoice.</p></div>
       <div class="actions"><button class="btn pri" data-act="suggest">Suggest invoices${all ? ' (all companies)' : ''}</button>
-      <button class="btn" data-act="reshuffle-all" ${nS ? '' : 'disabled'}>🔀 Reshuffle all suggested</button>
-      <button class="btn ${ui.armed === 'confirm-all' ? 'pri' : ''}" data-act="confirm-all" ${nS ? '' : 'disabled'}>✓ Confirm all suggested</button>
+      <button class="btn" data-act="reshuffle-all" ${nS ? '' : 'disabled'}>${I.shuffle}Reshuffle all</button>
+      <button class="btn ${ui.armed === 'confirm-all' ? 'pri arm' : ''}" data-act="confirm-all" ${nS ? '' : 'disabled'}>${I.check}${ui.armed === 'confirm-all' ? 'Click again to confirm all' : 'Confirm all'}</button>
       <button class="btn danger ${ui.armed === 'clear-sugg' ? 'arm' : ''}" data-act="clear-sugg" ${nS ? '' : 'disabled'}>Clear suggested</button>
-      <button class="btn" data-act="add-inv" ${all ? 'disabled title="Pick one company first"' : ''}>+ Invoice</button><button class="btn" data-act="export-inv">Export</button></div></div>
-      <div class="tw"><table><thead><tr><th>Status</th><th>Date</th><th>Invoice no.</th>${all ? '<th>Company</th>' : ''}<th>Buyer</th><th>Supplier (source)</th><th>Product</th><th class="num">Qty</th><th class="num">Rate</th><th class="num">Net</th><th class="num">VAT</th><th class="num">Gross</th><th class="num">Credit days</th><th>Collect by</th><th></th></tr></thead><tbody>`;
+      <button class="btn" data-act="add-inv" ${all ? 'disabled title="Pick one company first"' : ''}>${I.plus}Invoice</button><button class="btn" data-act="export-inv">${I.up}Export</button></div></div>
+      <div class="tw"><table class="inv"><thead><tr><th>Status</th><th>Date</th><th>Invoice no.</th>${all ? '<th>Company</th>' : ''}<th>Buyer</th><th>Supplier (source)</th><th>Product</th><th class="num">Qty</th><th class="num">Rate</th><th class="num">Net</th><th class="num">VAT</th><th class="num">Gross</th><th class="num">Credit days</th><th>Collect by</th><th></th></tr></thead><tbody>`;
     if (!list.length) h += `<tr><td colspan="15" class="empty">No ${CH[ui.ch]} in this period yet. Click <b>Suggest invoices</b> to plan them from the projection and the mapping.</td></tr>`;
     list.forEach((i) => {
       const s = i.status === 'suggested', el = eligible(i.co, i.channel), d = s ? '' : 'disabled';
       const sel = (f, opts) => `<select data-i="${f}" ${d}>${(opts.some((o) => ekey(o) === ekey(i[f])) || !i[f] ? opts : [i[f], ...opts]).map((o) => `<option ${ekey(o) === ekey(i[f]) ? 'selected' : ''}>${esc(o)}</option>`).join('')}${f === 'supplier' ? `<option value="" ${i[f] ? '' : 'selected'}>–</option>` : ''}</select>`;
       const ps = productsFor(i.co);
       const prod = ps.length ? `<select data-i="productId" ${d}><option value="">${esc(i.productId ? '–' : i.product || '–')}</option>${ps.map((p) => `<option value="${p.id}" ${p.id === i.productId ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select>` : `<input data-i="product" value="${esc(i.product)}" ${d}>`;
-      h += `<tr class="${s ? 'sugg' : 'conf'}" data-iid="${i.id}"><td>${s ? '<span class="badge b-warn">Suggested</span>' : '<span class="badge b-good">Confirmed</span>'}</td>
+      h += `<tr class="${s ? 'sugg' : 'conf'}" data-iid="${i.id}"><td>${s ? '<span class="badge b-warn">Suggested</span>' : `<span class="badge b-good">${I.check}Confirmed</span>`}</td>
         <td><input type="date" data-i="date" value="${i.date}" ${d} style="width:130px"></td><td><input data-i="invNo" value="${esc(i.invNo)}" placeholder="${s ? 'on confirm' : ''}" ${d} style="width:110px;min-width:90px"></td>
         ${all ? `<td class="small">${esc(short(coName(i.co)))}</td>` : ''}<td>${sel('buyer', el.buyers)}</td><td>${sel('supplier', el.suppliers)}</td><td>${prod}</td>
         <td><input type="number" data-i="qty" value="${esc(i.qty)}" ${d} style="width:90px"></td><td><input type="number" step="0.01" data-i="rate" value="${esc(i.rate)}" ${d} style="width:90px"></td>
         <td>${i.qty != null && i.rate != null && i.rate !== '' ? `<span class="num">${fmt(i.net, 2)}</span>` : `<input type="number" data-i="net" value="${esc(i.net)}" ${d}>`}</td><td class="num">${fmt(i.vat, 2)}</td><td class="num">${fmt(i.gross, 2)}</td>
         <td><input type="number" data-i="creditDays" value="${esc(i.creditDays)}" ${d} style="width:70px;min-width:60px"></td><td class="small">${dLabel(addDays(i.date, i.creditDays))}</td>
-        <td class="actions">${s ? `<button class="btn sm" data-act="reshuffle" title="Reshuffle">🔀</button><button class="btn sm pri" data-act="confirm">✓</button><button class="btn sm danger" data-act="del-inv">✕</button>` : `<button class="btn sm" data-act="unconfirm" title="Back to suggested">Undo</button>`}</td></tr>`;
+        <td class="actions">${s ? `<button class="btn icon" data-act="reshuffle" title="Reshuffle: another buyer, supplier, product and date">${I.shuffle}</button><button class="btn icon pri" data-act="confirm" title="Confirm invoice">${I.check}</button><button class="btn icon danger" data-act="del-inv" title="Remove">${I.x}</button>` : `<button class="btn sm" data-act="unconfirm" title="Back to suggested">Undo</button>`}</td></tr>`;
     });
     const sum = (f, pr) => list.filter(pr).reduce((a, i) => a + (+i[f] || 0), 0);
-    if (list.length) h += `<tr class="tot"><td colspan="${all ? 9 : 8}">Total · confirmed ${fmt(sum('net', (i) => i.status === 'confirmed'))} · suggested ${fmt(sum('net', (i) => i.status === 'suggested'))}</td><td class="num">${fmt(sum('net', () => 1))}</td><td class="num">${fmt(sum('vat', () => 1))}</td><td class="num">${fmt(sum('gross', () => 1))}</td><td colspan="3"></td></tr>`;
+    if (list.length) h += `<tr class="tot"><td colspan="${all ? 9 : 8}">Total <span class="muted" style="font-weight:400">&nbsp; confirmed ${fmt(sum('net', (i) => i.status === 'confirmed'))}, suggested ${fmt(sum('net', (i) => i.status === 'suggested'))}</span></td><td class="num">${fmt(sum('net', () => 1))}</td><td class="num">${fmt(sum('vat', () => 1))}</td><td class="num">${fmt(sum('gross', () => 1))}</td><td colspan="3"></td></tr>`;
     h += `</tbody></table></div></div>`;
     h += `<div class="card"><h2>Planning settings</h2><div class="row">
       ${CHS.map((ch) => `<label class="field">Typical ${ch === 'HK' ? 'HK-HK' : ch} invoice (AED)<input type="number" data-avg="${ch}" value="${state.plannerSettings.avgInvoice[ch]}"></label>`).join('')}
@@ -586,7 +616,7 @@
   function viewRecon() {
     if (!state.groupCos.length) return empty('No companies yet', 'Load the mapping workbook first.');
     const range = periodRange(ui.period), cos = scopeCos();
-    let h = `<div class="card"><h2>Projected vs invoiced vs settled in bank · ${periodLabel(ui.period)}</h2><p class="sub">Invoiced = confirmed invoices dated in the period. Collected / paid = bank settlements recorded against those invoices (any date). Amounts in AED.</p><div class="tw"><table><thead><tr><th>Company</th><th class="num">Projected (net)</th><th class="num">Invoiced (net)</th><th>Invoiced vs projected</th><th class="num">Invoiced (gross)</th><th class="num">Collected</th><th class="num">To collect</th><th class="num">Overdue</th><th class="num">Purchases (gross)</th><th class="num">Paid</th><th class="num">To pay</th></tr></thead><tbody>`;
+    let h = `<div class="card"><h2>Projected, invoiced and settled, ${periodLabel(ui.period)}</h2><p class="sub">Invoiced = confirmed invoices dated in the period. Collected / paid = bank settlements recorded against those invoices (any date). Amounts in AED.</p><div class="tw"><table><thead><tr><th>Company</th><th class="num">Projected (net)</th><th class="num">Invoiced (net)</th><th>Invoiced vs projected</th><th class="num">Invoiced (gross)</th><th class="num">Collected</th><th class="num">To collect</th><th class="num">Overdue</th><th class="num">Purchases (gross)</th><th class="num">Paid</th><th class="num">To pay</th></tr></thead><tbody>`;
     const T = Array(10).fill(0), el = timeGone(range);
     cos.forEach((c) => {
       const inv = state.invPlan.filter((i) => i.co === c.id && i.status === 'confirmed' && inRange(i.date, range));
@@ -607,7 +637,7 @@
       <div class="seg">${[['open', 'All open'], ['due', 'Overdue / 7 days'], ['collect', 'To collect'], ['pay', 'To pay'], ['all', 'Incl. settled']].map(([k, l]) => `<button data-ui-set="recFilter=${k}" class="${ui.recFilter === k ? 'on' : ''}">${l}</button>`).join('')}</div></div></div>
       <div class="tw"><table><thead><tr><th>Due</th><th>Status</th><th>Type</th><th>Company</th><th>Party</th><th>Invoice</th><th class="num">Amount</th><th class="num">Settled</th><th class="num">Balance</th><th>Record bank settlement</th></tr></thead><tbody>
       ${rs.map((r) => { const st = r.balance <= 0.5 ? '<span class="badge b-good">Settled</span>' : r.days < 0 ? `<span class="badge b-bad">${-r.days} days overdue</span>` : r.days <= 7 ? `<span class="badge b-warn">Due in ${r.days} days</span>` : `<span class="badge b-n">In ${r.days} days</span>`;
-        return `<tr data-iid="${r.inv.id}" data-side="${r.side}"><td>${dLabel(r.due)}</td><td>${st}</td><td>${r.side === 'collect' ? 'Collect from buyer' : 'Pay supplier'}</td><td class="small">${esc(short(coName(r.inv.co)))}</td><td>${esc(r.party)}</td><td class="small">${esc(r.inv.invNo || '(no number)')} · ${dLabel(r.inv.date)} · ${r.inv.channel}</td><td class="num">${fmt(r.amount, 2)}</td><td class="num">${fmt(r.settled, 2)}</td><td class="num"><b>${fmt(r.balance, 2)}</b></td>
+        return `<tr data-iid="${r.inv.id}" data-side="${r.side}"><td>${dLabel(r.due)}</td><td>${st}</td><td>${r.side === 'collect' ? '<span class="badge b-acc">Collect</span>' : '<span class="badge b-n">Pay</span>'}</td><td class="small">${esc(short(coName(r.inv.co)))}</td><td>${esc(r.party)}</td><td class="small">${esc(r.inv.invNo || 'No number yet')}, ${dLabel(r.inv.date)}, ${r.inv.channel}</td><td class="num">${fmt(r.amount, 2)}</td><td class="num">${fmt(r.settled, 2)}</td><td class="num"><b>${fmt(r.balance, 2)}</b></td>
         <td>${r.balance > 0.5 ? `<div class="inl"><input type="date" data-st="date" value="${TODAY}" style="width:130px"><input type="number" data-st="amount" value="${r.balance}" style="width:110px"><input data-st="ref" placeholder="Bank ref" style="width:100px"><button class="btn sm" data-act="settle">Save</button></div>` : settlementsList(r.inv.id, r.side)}</td></tr>`; }).join('') || '<tr><td colspan="10" class="muted">Nothing here. Reminders appear once invoices are confirmed.</td></tr>'}
       </tbody></table></div></div>`;
     // bank statement import
@@ -616,7 +646,7 @@
     if (ui.bank) {
       const B = ui.bank;
       h += `<p class="small">${esc(coName(B.co))}: ${B.lines.length} lines, ${B.lines.filter((l) => l.match).length} matched.</p><div class="tw"><table><thead><tr><th></th><th>Date</th><th>Description</th><th class="num">Credit</th><th class="num">Debit</th><th>Matched to</th></tr></thead><tbody>
-        ${B.lines.map((l, k) => `<tr><td>${l.match ? `<input type="checkbox" data-bank="${k}" ${l.ok ? 'checked' : ''}>` : ''}</td><td>${dLabel(l.date)}</td><td class="small">${esc(l.desc)}</td><td class="num">${l.cr ? fmt(l.cr, 2) : ''}</td><td class="num">${l.dr ? fmt(l.dr, 2) : ''}</td><td class="small">${l.match ? `${l.match.side === 'collect' ? 'Collect' : 'Pay'} · ${esc(l.match.party)} · ${esc(l.match.inv.invNo || dLabel(l.match.inv.date))} · balance ${fmt(l.match.balance, 2)}` : '<span class="muted">no match</span>'}</td></tr>`).join('')}
+        ${B.lines.map((l, k) => `<tr><td>${l.match ? `<input type="checkbox" data-bank="${k}" ${l.ok ? 'checked' : ''}>` : ''}</td><td>${dLabel(l.date)}</td><td class="small wrap">${esc(l.desc)}</td><td class="num">${l.cr ? fmt(l.cr, 2) : ''}</td><td class="num">${l.dr ? fmt(l.dr, 2) : ''}</td><td class="small">${l.match ? `${l.match.side === 'collect' ? 'Collect' : 'Pay'} · ${esc(l.match.party)} · ${esc(l.match.inv.invNo || dLabel(l.match.inv.date))} · balance ${fmt(l.match.balance, 2)}` : '<span class="muted">no match</span>'}</td></tr>`).join('')}
         </tbody></table></div><div class="row" style="margin-top:10px"><button class="btn pri" data-act="bank-apply">Save ticked matches</button><button class="btn" data-act="bank-cancel">Discard</button></div>`;
     }
     return h + '</div>';
