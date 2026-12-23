@@ -463,6 +463,16 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
       cellStyle: (c, v) => (c === 0 ? st(v) : c === 1 ? { color: XS.NAVY } : c === 13 || c === 19 ? { b: 1 } : c === 2 || c === 8 ? { color: XS.MUTED } : null),
       total: { label: 'Total, rows shown', count: 3, sum: [11, 12, 13, 17, 18, 19] } });
 
+    // ---- Bills of lading
+    const BLn = blNeeds(cosL, range, null);
+    xlTable(B, 'BLs needed', { title: 'Bills of lading needed', sub: `${label}, ${span}  |  ${scope}  |  one BL per Export (BL) and HK to HK invoice, shared by its purchase and sale; cost = purchase, AED before VAT`, footer: `BLs needed, ${label}`,
+      cols: [58, 14, 20, 14, 20, 14, 22],
+      head: ['Company', 'Export (BL)', 'Export cost (AED)', 'HK to HK', 'HK to HK cost (AED)', 'BLs needed', 'Total cost (AED)'],
+      align: ['', 'r', 'r', 'r', 'r', 'r', 'r'], types: ['', 'i', 'm', 'i', 'm', 'i', 'm'],
+      rows: BLn.rows.map((r) => [r.c.name, r.ex, r2(r.exCost), r.hk, r2(r.hkCost), r.n, r2(r.cost)]),
+      cellStyle: (c) => (c === 0 ? { b: 1, color: XS.NAVY } : c >= 5 ? { b: 1 } : null),
+      total: { label: 'Total', sum: [1, 2, 3, 4, 5, 6] } });
+
     // ---- By week
     const weeks = weeksOf(range), wT = weeks.map(() => 0);
     cosL.forEach((c) => { if (state.vatReg.length && !vatOk(c.name)) return; weeklySalesTargets(c.id, ui.period).forEach((v, k) => (wT[k] += v)); });
@@ -729,6 +739,17 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
       out.push(t); R -= Math.max(t, have[k]); Wl -= w[k];
     });
     return out;
+  }
+  // bills of lading: every Export (BL) and HK to HK invoice moves goods on one BL. The purchase and the sale of the same
+  // goods share that BL, so each shipment is counted once. Cost = what the goods cost to buy, before VAT.
+  function blNeeds(cosL, range, week) {
+    const rows = cosL.map((c) => {
+      const L = state.invPlan.filter((i) => i.co === c.id && (i.channel === 'BL' || i.channel === 'HK') && inRange(i.date, range) && (!week || mondayOf(i.date) === week));
+      const ex = L.filter((i) => i.channel === 'BL'), hk = L.filter((i) => i.channel === 'HK'), cost = (X) => X.reduce((a, i) => a + (+i.costNet || 0), 0);
+      return { c, ex: ex.length, exCost: cost(ex), hk: hk.length, hkCost: cost(hk), n: L.length, cost: cost(L), conf: L.filter((i) => i.status === 'confirmed').length };
+    }).filter((r) => r.n);
+    const T = rows.reduce((t, r) => { ['ex', 'exCost', 'hk', 'hkCost', 'n', 'cost', 'conf'].forEach((k) => (t[k] += r[k])); return t; }, { ex: 0, exCost: 0, hk: 0, hkCost: 0, n: 0, cost: 0, conf: 0 });
+    return { rows, T };
   }
   // an invoice added or made bigger by hand: the same amount comes off planned invoices later on (same company and
   // channel, picked at random), shrinking one or dropping whole ones, so the plan still adds up to the projection
@@ -1244,6 +1265,21 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
             <td>${!W.length ? '<span class="muted small">Nothing</span>' : open ? `<span class="badge b-warn">${open} planned</span>` : `<span class="badge b-good">${I.check}All confirmed</span>`}</td></tr>`; }).join('')}
         </tbody></table></div></div>`;
       if (ui.week) h += `<div class="note">Showing <b>week of ${dLabel(ui.week)}</b> only. <a href="#" data-ui-set="week=">Show all weeks</a></div>`;
+    }
+    {
+      const B = blNeeds(cos, range, ui.week);
+      if (B.T.n) {
+        h += `<div class="card"><div class="card-head"><div><h2>Bills of lading (BL) needed, ${ui.week ? 'week of ' + dLabel(ui.week) : periodLabel(ui.period)}: ${fmt(B.T.n)} BLs, cost AED ${fmtM(B.T.cost)}</h2>
+          <p class="sub">One BL for each Export (BL) and HK to HK invoice. The purchase and the sale of the same goods use the same BL, so it is counted once. Cost = what the goods cost to buy, AED before VAT.</p></div>
+          <button class="btn sm ${ui.blOpen ? 'on' : ''}" data-ui-set="blOpen=${ui.blOpen ? '' : '1'}">${ui.blOpen ? 'Hide companies' : 'By company'}</button></div>
+          <div class="figs"><div class="fig"><div class="l">BLs needed</div><div class="v">${fmt(B.T.n)}</div><div class="n">${fmt(B.T.conf)} confirmed</div></div>
+          <div class="fig"><div class="l">Total cost</div><div class="v">${fmtM(B.T.cost)}</div><div class="n">AED ${fmt(B.T.cost)}</div></div>
+          <div class="fig"><div class="l">Export (BL)</div><div class="v">${fmt(B.T.ex)}</div><div class="n">cost AED ${fmtM(B.T.exCost)}</div></div>
+          <div class="fig"><div class="l">HK to HK</div><div class="v">${fmt(B.T.hk)}</div><div class="n">cost AED ${fmtM(B.T.hkCost)}</div></div></div>
+          ${ui.blOpen || one ? `<div class="tw" style="margin-top:14px"><table><thead><tr><th>Company</th><th class="num">Export (BL)</th><th class="num">Cost (AED)</th><th class="num">HK to HK</th><th class="num">Cost (AED)</th><th class="num">BLs needed</th><th class="num">Total cost (AED)</th></tr></thead><tbody>
+            ${B.rows.map((r) => `<tr><td>${esc(r.c.name)}</td><td class="num">${fmt(r.ex)}</td><td class="num">${fmt(r.exCost)}</td><td class="num">${fmt(r.hk)}</td><td class="num">${fmt(r.hkCost)}</td><td class="num"><b>${fmt(r.n)}</b></td><td class="num"><b>${fmt(r.cost)}</b></td></tr>`).join('')}
+            <tr class="tot"><td>Total</td><td class="num">${fmt(B.T.ex)}</td><td class="num">${fmt(B.T.exCost)}</td><td class="num">${fmt(B.T.hk)}</td><td class="num">${fmt(B.T.hkCost)}</td><td class="num">${fmt(B.T.n)}</td><td class="num">${fmt(B.T.cost)}</td></tr></tbody></table></div>` : ''}</div>`;
+      }
     }
     all.forEach(({ c, L }) => {
       const open = one || ui.openCo === c.id;

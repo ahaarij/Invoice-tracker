@@ -2,6 +2,11 @@
 
 The version on screen (sidebar, under the app name) is the one in `app/version.js`. Every release is tagged `vX.Y.Z` in git.
 
+## v2.16.0 – 23 Dec 2026
+- Invoice planning: "Bills of lading (BL) needed" — how many BLs the period (or chosen week) needs and what they cost.
+  One BL per Export (BL) and HK to HK invoice; the purchase and the sale of the same goods share it, so it is counted
+  once. Cost = what the goods cost to buy, AED before VAT. By company on request, and a "BLs needed" tab in the export.
+
 ## v2.15.0 – 23 Dec 2026
 - Projection: VAT invoices = each company's VAT %, picked at random between 10% and 15% of its 2027 sales (spread over
   the quarters like its 2026 VAT sales). HK to HK = a random 30–45% of the rest, Export (BL) the rest. Picked once per
