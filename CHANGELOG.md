@@ -2,6 +2,10 @@
 
 The version on screen (sidebar, under the app name) is the one in `app/version.js`. Every release is tagged `vX.Y.Z` in git.
 
+## v2.9.0 – 23 Dec 2026
+- Load products reads the product details of all companies: products, typical quantities and AED rates for 20 group
+  companies (Name Map tab used for misspelt names). Replaces products loaded earlier from a file; hand-entered ones stay.
+
 ## v2.8.0 – 23 Dec 2026
 - Weekly targets differ week to week (fixed random weights per company) and still add up to the period's projection.
 - The plan places invoices following those weekly targets.

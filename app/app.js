@@ -654,7 +654,7 @@
   }
   function productsCard(c) {
     const ps = state.productList.filter((p) => p.co === c.id);
-    return `<div class="card"><div class="card-head"><div><h2>Products & rates</h2><p class="sub">Used to build invoices (quantity × rate). "Load products" takes the invoice master's P&S register tab, or any list with Company, Product, Unit, Rate. Rates are AED per unit before VAT.</p></div><button class="btn sm" data-act="add-prod">${I.plus}Product</button></div>
+    return `<div class="card"><div class="card-head"><div><h2>Products & rates</h2><p class="sub">Used to build invoices (quantity × rate). "Load products" takes the product details of all companies, the invoice master's P&S register tab, or any list with Company, Product, Unit, Rate. Rates are AED per unit before VAT.</p></div><button class="btn sm" data-act="add-prod">${I.plus}Product</button></div>
       <div class="tw"><table><thead><tr><th>Product</th><th>Unit</th><th class="num">Sale rate (AED)</th><th class="num">Bought at (AED)</th><th class="num">Typical qty</th><th>Traded as</th><th>Source</th><th></th></tr></thead><tbody>${ps.map((p) => `<tr data-pid="${p.id}"><td><input data-p="name" value="${esc(p.name)}" style="min-width:260px"></td><td><input data-p="unit" value="${esc(p.unit)}" style="width:70px;min-width:60px"></td><td><input type="number" step="0.01" data-p="rate" value="${esc(p.rate)}"></td><td class="num">${p.buyRate ? fmt(p.buyRate, 2) : '–'}</td><td class="num">${p.qty ? fmt(p.qty, 2) : '–'}</td><td class="small">${(p.channels || []).map((c) => CH[c]).join(', ') || '–'}</td><td class="small muted">${p.src ? esc(p.src) + (p.rateFrom === 'bought + margin' ? ', rate = bought + margin' : '') : 'typed in'}</td><td><button class="btn icon danger" data-act="del-prod" title="Remove product">${I.x}</button></td></tr>`).join('') || '<tr><td colspan="8" class="muted">No products yet. Invoices are suggested by amount only.</td></tr>'}</tbody></table></div></div>`;
   }
 
@@ -1188,6 +1188,45 @@
     });
     return { rows: nRows, products: agg.size, cos: cos.size, miss };
   }
+  // "Product details of all companies": one row per invoice line, SELLER → BUYER with description of goods, qty, unit,
+  // currency and total. A group company as seller sold the product; as buyer it bought it. The "Name Map" tab fixes
+  // misspelt names. Rows without seller or buyer are extra description lines and are skipped.
+  function readEntries(rows, aliases) {
+    const lc = (v) => String(v == null ? '' : v).toLowerCase().replace(/\s+/g, ' ').trim();
+    const hi = rows.findIndex((r) => r.some((v) => lc(v) === 'seller') && r.some((v) => lc(v) === 'buyer') && r.some((v) => lc(v).startsWith('description of goods')));
+    if (hi < 0) return null;
+    const H = rows[hi].map(lc), at = (f) => H.findIndex(f);
+    const iS = at((h) => h === 'seller'), iB = at((h) => h === 'buyer'), iD = at((h) => h.startsWith('description of goods')), iQ = at((h) => h.startsWith('qty')),
+      iU = at((h) => h === 'unit'), iC = at((h) => h === 'currency'), iT = at((h) => h === 'total'), iP = at((h) => h === 'unit price'), iV = at((h) => h.startsWith('vat amt'));
+    const fx = { AED: 1, USD: 3.6725 }, alias = (v) => { const k = String(v || '').trim().toUpperCase(); return aliases.get(k) || v; };
+    const agg = new Map(), skipCur = new Set();
+    const add = (coId, side, name, unit, qty, aed, ch) => {
+      const k = coId + '|' + name; if (!agg.has(k)) agg.set(k, { co: coId, name, unit, sellQ: 0, sellV: 0, buyQ: 0, buyV: 0, qtys: [], ch: new Set() });
+      const a = agg.get(k); a[side + 'Q'] += qty; a[side + 'V'] += aed; a.qtys.push(qty); a.ch.add(ch); if (!a.unit && unit) a.unit = unit;
+    };
+    let nRows = 0;
+    rows.slice(hi + 1).forEach((r) => {
+      if (!r[iS] || !r[iB]) return;
+      const name = normProd(r[iD]), qty = num(r[iQ]); if (!name || !qty || qty <= 0) return;
+      const cur = String(r[iC] || 'AED').trim().toUpperCase(); if (!fx[cur]) { skipCur.add(cur); return; }
+      let tot = num(r[iT]); if (!(tot > 0) && num(r[iP]) > 0) tot = num(r[iP]) * qty; if (!(tot > 0)) return;
+      const aed = tot * fx[cur], unit = normUnit(r[iU]), ch = num(r[iV]) > 0 ? 'VAT' : 'BL';
+      const sc = findCompany(alias(r[iS])), bc = findCompany(alias(r[iB])); if (!sc && !bc) return; nRows++;
+      if (sc) add(sc.id, 'sell', name, unit, qty, aed, ch);
+      if (bc && (!sc || bc.id !== sc.id)) add(bc.id, 'buy', name, unit, qty, aed, ch);
+    });
+    const cos = new Set([...agg.values()].map((a) => a.co)), m = 1 - (+state.plannerSettings.margin || 0);
+    // this file replaces products loaded earlier from a file for the same companies; products typed in by hand stay
+    state.productList = state.productList.filter((p) => !((p.src === 'P&S register' || p.src === 'Product details') && cos.has(p.co)));
+    agg.forEach((a) => {
+      const q = a.qtys.slice().sort((x, y) => x - y), med = q[Math.floor(q.length / 2)];
+      const sellRate = a.sellQ ? a.sellV / a.sellQ : null, buyRate = a.buyQ ? a.buyV / a.buyQ : null;
+      if (state.productList.some((p) => p.co === a.co && normProd(p.name) === a.name)) return;
+      state.productList.push({ id: uid(), co: a.co, name: a.name, unit: a.unit, rate: r2(sellRate != null ? sellRate : buyRate / m), buyRate: buyRate != null ? r2(buyRate) : null,
+        qty: med, channels: [...a.ch], category: '', src: 'Product details', rateFrom: sellRate != null ? 'sold' : 'bought + margin', lines: a.qtys.length });
+    });
+    return { rows: nRows, products: agg.size, cos: cos.size, skipCur };
+  }
   async function importProducts() {
     const file = await pickFile('.xlsx,.xls,.csv'); if (!file) return;
     const ps = await readSheets(file, PS_TAB);
@@ -1199,6 +1238,15 @@
       return;
     }
     const sh = await readSheets(file); let n = 0, miss = new Set();
+    // product details of all companies (seller / buyer / description of goods)
+    const aliases = new Map();
+    Object.values(sh).forEach((rows) => { const i = rows.findIndex((r) => /alias/i.test(String(r[0] || '')) && /standard/i.test(String(r[1] || ''))); if (i >= 0) rows.slice(i + 1).forEach((r) => { if (r[0] && r[1]) aliases.set(String(r[0]).trim().toUpperCase(), String(r[1]).trim()); }); });
+    for (const rows of Object.values(sh)) {
+      const r = readEntries(rows, aliases); if (!r) continue;
+      save(); render();
+      toast(`Product details: ${r.rows} invoice lines read; ${r.products} products with rates for ${r.cos} group companies.${r.skipCur.size ? ' Skipped currency: ' + [...r.skipCur].join(', ') : ''}`);
+      return;
+    }
     Object.values(sh).forEach((rows) => {
       const t = findTable(rows, { co: opt(['company', 'group company']), name: ['product', 'item', 'description'], cat: opt(['category']), unit: opt(['unit', 'uom']), rate: ['rate', 'price', 'unit price'] }); if (!t) return;
       t.body.forEach((r) => {
