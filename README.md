@@ -11,11 +11,13 @@ Light and dark appearance follow Apple's system colours; Auto (the default) foll
    - **Note:** a party used by more group companies than the limit (UAE 7, HK 4), missing region, a UAE party that is not
      VAT registered, or a non-finalized company that is off the standard format (5 UAE + 4 HK buyers, 6 UAE + 2 HK suppliers).
    The **Repeat matrix** shows every party against every company. Products and rates per company are kept here too.
-2. **Projection** – revenue 2025, 2026 and projected 2027 per company from the projection file. Projected 2027 is the
-   target; it is spread over quarters and channels in the shape of the 2026 VAT file (VAT = box 1, BL = zero-rated
-   exports, HK-HK = outside UAE VAT), or by the channel split (default 50 / 25 / 25) when there is no VAT file.
-   Without a projected figure: 2026 VAT file × (1 + % change).
-3. **Invoice planning** – *Weekly targets*: per company, sales and purchases separately, target vs confirmed (+ suggested)
+2. **Projection** – load the master audit file (tab *2026 Projection*). For each company: VAT invoices 2027 = each quarter's
+   2026 VAT sales × (1 + the decided 2027 growth rate); revenue 2027 = revenue 2026 × (1 + growth). The balance
+   (revenue 2027 − VAT 2027) is split 30% HK to HK and 70% BL (export), evenly over the quarters. The growth rate comes
+   from the projection file (Group Companies tab of the mapping workbook); where none was decided, the audit file's 2026
+   rate is used and marked. Every figure can be corrected on screen.
+3. **Invoice planning** – *Simple list* (the default): one line per invoice — date, invoice from, invoice to, amount.
+   *Make the plan* fills the period; *Confirm all* makes it final. *Weekly targets*: per company, sales and purchases separately, target vs confirmed (+ suggested)
    for every week of the period. *Invoices*: VAT invoices, BL invoices (export) and HK to HK, with totals raised vs the
    projection. *Suggest invoices* fills the gap with invoices to mapped buyers and suppliers only, sized around the typical
    invoice and priced as quantity × rate. Each sale has a purchase dated a few business days earlier (stock is always bought
@@ -37,6 +39,7 @@ Light and dark appearance follow Apple's system colours; Auto (the default) foll
 - Mapping: the workbook's **Final Mapping List** tab (Group Company, Role, Region, Country, Counterparty, Contact,
   Product, Status, Basis). Status *Frozen* marks a finalized company. The **Group Companies** tab adds TINs and revenue 2025 / 2026 / projected 2027;
   **VAT Registration** and **Bank Accounts** tabs, if present, are read too.
+- Master audit file: Projection → *Load audit file* (tab *2026 Projection*: Company, Revenue FY2026, Q1–Q4 2026 VAT Sales).
 - Projection file: Projection → *Load projection file* (company blocks with Revenue 2025, Revenue 2026, Revenue 2027).
 - UAE master data: VAT registration → *Load UAE master data* (Company name, VAT, CT, Remarks).
 - Bank details: Bank accounts → *Load bank details* (the Bank Accounts tab of the mapping workbook, filled in).
