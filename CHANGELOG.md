@@ -2,6 +2,11 @@
 
 The version on screen (sidebar, under the app name) is the one in `app/version.js`. Every release is tagged `vX.Y.Z` in git.
 
+## v2.10.0 – 23 Dec 2026
+- Confirmed invoices can be deleted (Delete, then Click again), in the simple list and the detailed list. Its amount
+  goes back into the plan as one planned invoice for the same amount, later in the same quarter, with another buyer,
+  supplier and date. Invoices with bank settlements must have those removed first.
+
 ## v2.9.0 – 23 Dec 2026
 - Load products reads the product details of all companies: products, typical quantities and AED rates for 20 group
   companies (Name Map tab used for misspelt names). Replaces products loaded earlier from a file; hand-entered ones stay.

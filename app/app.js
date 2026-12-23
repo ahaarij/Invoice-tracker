@@ -782,7 +782,7 @@
         <td><input type="number" data-i="creditDays" value="${esc(i.creditDays)}" ${d} style="width:70px;min-width:60px"></td><td class="small">${dLabel(i.collectBy)}</td>
         <td><input type="date" data-i="purchaseDate" value="${i.purchaseDate || ''}" ${d} style="width:130px">${i.purchaseDate > i.date ? '<span class="flag err">After the sale: no stock</span>' : ''}</td><td class="num">${fmt(i.costNet, 2)}</td>
         <td><input type="date" data-i="payBy" value="${i.payBy || ''}" ${d} style="width:130px">${i.payBy === i.collectBy ? '<span class="flag err">Same day as collection</span>' : ''}</td>
-        <td class="actions">${s ? `<button class="btn icon" data-act="reshuffle" title="Reshuffle: another buyer, supplier, product and date">${I.shuffle}</button><button class="btn icon pri" data-act="confirm" title="Confirm invoice">${I.check}</button><button class="btn icon danger" data-act="del-inv" title="Remove">${I.x}</button>` : `<button class="btn sm" data-act="unconfirm" title="Back to suggested">Undo</button>`}</td></tr>`;
+        <td class="actions">${s ? `<button class="btn icon" data-act="reshuffle" title="Reshuffle: another buyer, supplier, product and date">${I.shuffle}</button><button class="btn icon pri" data-act="confirm" title="Confirm invoice">${I.check}</button><button class="btn icon danger" data-act="del-inv" title="Remove">${I.x}</button>` : `<button class="btn sm" data-act="unconfirm" title="Back to suggested">Undo</button><button class="btn sm danger ${ui.armed === 'del-' + i.id ? 'arm' : ''}" data-act="del-inv" title="Delete this invoice; its amount goes back into the plan">${ui.armed === 'del-' + i.id ? 'Click again' : 'Delete'}</button>`}</td></tr>`;
     });
     const sum = (f, pr) => list.filter(pr).reduce((a, i) => a + (+i[f] || 0), 0);
     if (list.length) h += `<tr class="tot"><td colspan="${all ? 9 : 8}">Total <span class="muted" style="font-weight:400">&nbsp; confirmed ${fmt(sum('net', (i) => i.status === 'confirmed'))}, suggested ${fmt(sum('net', (i) => i.status === 'suggested'))}</span></td><td class="num">${fmt(sum('net', () => 1))}</td><td class="num">${fmt(sum('vat', () => 1))}</td><td class="num">${fmt(sum('gross', () => 1))}</td><td colspan="3"></td><td class="num">${fmt(sum('costNet', () => 1))}</td><td colspan="2"></td></tr>`;
@@ -840,10 +840,10 @@
         <label class="ctl minv">Minimum invoice (AED, before VAT)<input type="number" step="1000" data-minv="1" value="${esc(c.minInv || '')}" placeholder="none" style="width:130px"></label></div>`;
       if (open) {
         if (!L.length) h += `<p class="empty-in">No invoices for ${esc(short(c.name))} in this period. Click <b>Make the plan</b>.</p>`;
-        else h += `<div class="tw"><table class="simple"><thead><tr><th>Date</th><th>Type</th><th>Invoice from</th><th></th><th>Invoice to</th><th>Product</th><th class="num">Qty</th><th class="num">Rate</th><th class="num">Amount (AED)</th></tr></thead><tbody>
-          ${L.map((l, k) => `${k === 0 || monday(L[k - 1].d) !== monday(l.d) ? (() => { const W = L.filter((x) => monday(x.d) === monday(l.d)); return `<tr class="grp"><td colspan="9">Week of ${dLabel(monday(l.d))} <span class="muted" style="font-weight:400">· ${W.filter((x) => x.buy).length} purchases, ${W.filter((x) => !x.buy).length} sales</span></td></tr>`; })() : ''}<tr class="${l.i.status === 'suggested' ? 'plan' : ''}"><td class="small">${dLabel(l.d)}</td><td><span class="badge ${l.buy ? 'b-n' : 'b-acc'}">${l.buy ? 'Purchase' : 'Sale'}</span></td><td><b>${esc(l.from)}</b></td><td class="arrow">→</td><td><b>${esc(l.to)}</b></td>
+        else h += `<div class="tw"><table class="simple"><thead><tr><th>Date</th><th>Type</th><th>Invoice from</th><th></th><th>Invoice to</th><th>Product</th><th class="num">Qty</th><th class="num">Rate</th><th class="num">Amount (AED)</th><th></th></tr></thead><tbody>
+          ${L.map((l, k) => `${k === 0 || monday(L[k - 1].d) !== monday(l.d) ? (() => { const W = L.filter((x) => monday(x.d) === monday(l.d)); return `<tr class="grp"><td colspan="10">Week of ${dLabel(monday(l.d))} <span class="muted" style="font-weight:400">· ${W.filter((x) => x.buy).length} purchases, ${W.filter((x) => !x.buy).length} sales</span></td></tr>`; })() : ''}<tr class="${l.i.status === 'suggested' ? 'plan' : ''}" data-iid="${l.i.id}"><td class="small">${dLabel(l.d)}</td><td><span class="badge ${l.buy ? 'b-n' : 'b-acc'}">${l.buy ? 'Purchase' : 'Sale'}</span></td><td><b>${esc(l.from)}</b></td><td class="arrow">→</td><td><b>${esc(l.to)}</b></td>
             <td class="prod">${l.i.productId ? esc(l.i.product) : '<span class="muted">–</span>'}</td><td class="num">${l.i.productId && l.qty != null ? `${fmt(l.qty)} <span class="muted small">${esc(l.i.unit || '')}</span>` : '<span class="muted">–</span>'}</td><td class="num">${l.i.productId && l.rate != null ? fmt(l.rate, 2) : '<span class="muted">–</span>'}</td>
-            <td class="num">${fmt(l.amt)}<span class="kind">${l.buy ? (l.i.costVat ? 'incl. VAT' : 'no VAT') : KIND[l.i.channel]}</span></td></tr>`).join('')}
+            <td class="num">${fmt(l.amt)}<span class="kind">${l.buy ? (l.i.costVat ? 'incl. VAT' : 'no VAT') : KIND[l.i.channel]}</span></td><td class="actions"><button class="btn sm danger ${ui.armed === 'del-' + l.i.id ? 'arm' : ''}" data-act="del-inv" title="Delete this invoice (its purchase and its sale)${l.i.status === 'confirmed' ? '; its amount goes back into the plan' : ''}">${ui.armed === 'del-' + l.i.id ? 'Click again' : 'Delete'}</button></td></tr>`).join('')}
           </tbody></table></div>`;
       }
       h += `</div>`;
@@ -1385,7 +1385,27 @@
       'clear-sugg'() { if (!arm('clear-sugg')) return; const ids = new Set(visibleSugg().map((i) => i.id)); state.invPlan = state.invPlan.filter((i) => !ids.has(i.id)); save(); render(); },
       confirm() { inv.status = 'confirmed'; save(); render(); },
       unconfirm() { if (state.bankSettled.some((s) => s.invId === inv.id)) { toast('This invoice has bank settlements; remove them first (Reconciliation tab).'); return; } inv.status = 'suggested'; save(); render(); },
-      'del-inv'() { state.invPlan = state.invPlan.filter((i) => i !== inv); save(); render(); },
+      'del-inv'() {
+        if (!inv) return;
+        if (state.bankSettled.some((x) => x.invId === inv.id)) { toast('This invoice has bank settlements; remove them first (Reconciliation tab).'); return; }
+        const real = inv.status === 'confirmed' || inv.manual;
+        if (real && !arm('del-' + inv.id)) return;   // confirmed or hand-made: click twice
+        ui.armed = null;
+        state.invPlan = state.invPlan.filter((i) => i !== inv);
+        if (!real) { respace(inv.co); save(); render(); return; }
+        // the amount goes back into the plan: one planned invoice for the same amount, later in the same quarter,
+        // with another buyer, supplier and date
+        const q = 'Q' + Math.ceil(+inv.date.slice(5, 7) / 3), r = periodRange(q), from = [inv.date, TODAY].sort()[1];
+        let back = null;
+        if (+inv.net > 0 && inRange(inv.date, r) && r[1] >= TODAY && (!state.vatReg.length || vatOk(coName(inv.co)))) {
+          back = Object.assign({}, inv, { id: uid(), status: 'suggested', invNo: '', manual: false, note: '' });
+          state.invPlan.push(back); reshuffle(back, q);
+          const later = saleDays([from, r[1]]).filter((d) => d > inv.date);
+          if (later.length) { back.date = weightedDay(back.co, later, r); priceInvoice(back, +inv.net || 0); schedule(back); }
+        }
+        respace(inv.co); save(); render();
+        toast(`Invoice deleted (AED ${fmt(+inv.net || 0)}). ` + (back ? `Put back into the plan: AED ${fmt(back.net)}, ${short(back.buyer)}, ${dLabel(back.date)}.` : 'Not put back into the plan: that quarter is over.'));
+      },
       'add-inv'() {
         const el = eligible(ui.invCo, ui.ch), r = planRange(ui.period), d = businessDays(r[0], r[1])[0] || r[0];
         const i = { id: uid(), manual: true, co: ui.invCo, channel: ui.ch, status: 'suggested', date: d, invNo: '', buyer: el.buyers[0] || '', supplier: el.suppliers[0] || '', productId: '', product: '', qty: null, rate: null, net: 0, creditDays: creditFor(ui.invCo, 'B', el.buyers[0]), purchaseCredit: creditFor(ui.invCo, 'S', el.suppliers[0]), note: '' };
