@@ -2,6 +2,10 @@
 
 The version on screen (sidebar, under the app name) is the one in `app/version.js`. Every release is tagged `vX.Y.Z` in git.
 
+## v2.14.0 – 23 Dec 2026
+- HK to HK / Export (BL) split is set per company: each row in Projection has its own HK to HK % (30% until changed),
+  BL gets the rest. The one setting for all companies is gone.
+
 ## v2.13.0 – 23 Dec 2026
 - Filters in the app: every column of every table on every tab has a filter button (like Excel). Tick the values to
   show, search the list, Select all, Clear. A bar shows "showing X of Y rows" with Clear filters. Filters stay while

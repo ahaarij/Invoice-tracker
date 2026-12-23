@@ -334,3 +334,4 @@ th.grp .fbtn { display: none; }
 .fpop .fp-b { display: flex; gap: 6px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line2); }
 .fpop .fp-b .sp { flex: 1; }
 tr[hidden] { display: none; }
+th small.thnote { display: block; font-weight: 400; font-size: 10.5px; color: var(--ink3); }
