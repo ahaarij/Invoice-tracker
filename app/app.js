@@ -11,10 +11,12 @@
   const defaultSettings = () => ({
     year: 2027, vatRate: 0.05, margin: 0.02, saleCredit: 60, purchaseCredit: 60, spread: 0.2,
     avgInvoice: { VAT: 500000, BL: 1500000, HK: 1000000 }, repeat: { UAE: 7, HK: 4 }, weekend: [0, 6],
+    mix: { VAT: 50, BL: 25, HK: 25 }, leadDays: 5, cashGap: 5,
   });
   const emptyState = () => ({
     // own key names, so data saved by the earlier tracker (companies, invoices, settings, ...) is never overwritten
     groupCos: [], partyMap: [], productList: [], projection27: { pct: 0, cos: {} }, invPlan: [], bankSettled: [], plannerSettings: defaultSettings(),
+    vatReg: [], bankAccts: [],
   });
   let state = emptyState();
 
@@ -113,6 +115,9 @@
     state.plannerSettings = Object.assign(d, state.plannerSettings || {});
     state.plannerSettings.avgInvoice = Object.assign(defaultSettings().avgInvoice, state.plannerSettings.avgInvoice || {});
     state.plannerSettings.repeat = Object.assign(defaultSettings().repeat, state.plannerSettings.repeat || {});
+    state.plannerSettings.mix = Object.assign(defaultSettings().mix, state.plannerSettings.mix || {});
+    let old = false; (state.invPlan || []).forEach((i) => { if (!i.purchaseDate || !i.collectBy || !i.payBy) { schedule(i); old = true; } });
+    if (old) (state.groupCos || []).forEach((c) => respace(c.id));
     state.projection27 = Object.assign({ pct: 0, cos: {} }, state.projection27 || {});
     state.projection27.cos = state.projection27.cos || {};
   }
@@ -149,6 +154,11 @@
     chart: SV('<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>'),
     doc: SV('<path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5M10 13h6M10 17h6"/>'),
     bank: SV('<path d="M3 10l9-6 9 6M5 10v8M9.5 10v8M14.5 10v8M19 10v8M3 21h18"/>'),
+    shield: SV('<path d="M12 3l7 3v5c0 4.5-3 8.3-7 10-4-1.7-7-5.5-7-10V6l7-3z"/><path d="M9 12l2 2 4-4"/>'),
+    card: SV('<rect x="3" y="5.5" width="18" height="13" rx="2.5"/><path d="M3 10h18M7 15h4"/>'),
+    clock: SV('<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/>'),
+    sun: SV('<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>'),
+    moon: SV('<path d="M20 14.5A8 8 0 019.5 4a8 8 0 1010.5 10.5z"/>'),
     lock: SV('<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7.5a4 4 0 018 0V11"/>', 2),
     unlock: SV('<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7.5a4 4 0 017.6-1.8"/>', 2),
     shuffle: SV('<path d="M3 7h3.5c4 0 6 10 10.5 10H21M3 17h3.5c1.6 0 2.8-1.6 3.8-3.6M13.6 9.6C14.6 8 15.7 7 17 7h4M18 4l3 3-3 3M18 14l3 3-3 3"/>', 1.9),
@@ -262,6 +272,7 @@
       }
     });
     state.partyMap.forEach((m) => { if (m.region === 'Unknown' && m.party) add('info', m.co, [m.id], m.party, 'Region / country not given'); });
+    if (state.vatReg.length) state.partyMap.forEach((m) => { if (m.region === 'UAE' && m.party && !vatOk(m.party)) add('info', m.co, [m.id], m.party, (vatOf(m.party) === 'NO' ? 'Not VAT registered' : 'VAT status not given') + ': no invoices allocated'); });
     flagCache = { list, byRow, byCo, use };
     return flagCache;
   }
@@ -271,13 +282,27 @@
   const QS = ['Q1', 'Q2', 'Q3', 'Q4'];
   function pc(coId) {
     const P = state.projection27.cos;
-    if (!P[coId]) P[coId] = { a2025: null, a2026: null, pct: null, base: { Q1: {}, Q2: {}, Q3: {}, Q4: {} } };
+    if (!P[coId]) P[coId] = { a2025: null, a2026: null, target: null, pct: null, mix: {}, base: { Q1: {}, Q2: {}, Q3: {}, Q4: {} } };
+    P[coId].base = P[coId].base || { Q1: {}, Q2: {}, Q3: {}, Q4: {} }; P[coId].mix = P[coId].mix || {};
     return P[coId];
   }
   const pcRead = (coId) => state.projection27.cos[coId] || { base: {} };
   const pctFor = (coId) => { const p = pcRead(coId).pct; return p == null || p === '' ? (+state.projection27.pct || 0) : +p; };
   const baseQ = (coId, q, ch) => +(((pcRead(coId).base || {})[q] || {})[ch] || 0);
-  const projQ = (coId, q, ch) => baseQ(coId, q, ch) * (1 + pctFor(coId) / 100);
+  const baseTot = (coId) => QS.reduce((s, q) => s + CHS.reduce((t, ch) => t + baseQ(coId, q, ch), 0), 0);
+  const targetFor = (coId) => { const t = num(pcRead(coId).target); return t && t > 0 ? t : null; };
+  function mixFor(coId) {
+    const m = pcRead(coId).mix || {}, g = state.plannerSettings.mix, r = {};
+    CHS.forEach((ch) => (r[ch] = m[ch] != null && m[ch] !== '' ? +m[ch] : +g[ch] || 0));
+    const t = CHS.reduce((a, ch) => a + r[ch], 0) || 1; CHS.forEach((ch) => (r[ch] /= t)); return r;
+  }
+  // Projected 2027 from the projection file wins; it is spread by the VAT file's quarter/channel shape, or by the channel split.
+  // Without it: VAT file × (1 + % change).
+  function projQ(coId, q, ch) {
+    const t = targetFor(coId);
+    if (t) { const bt = baseTot(coId); return bt > 0 ? (t * baseQ(coId, q, ch)) / bt : (t / 4) * mixFor(coId)[ch]; }
+    return baseQ(coId, q, ch) * (1 + pctFor(coId) / 100);
+  }
   // periods: 'Y', 'Q1'..'Q4', 'M01'..'M12'
   function periodRange(p) {
     const y = state.plannerSettings.year;
@@ -300,10 +325,18 @@
   // ================================================================ 3. invoices
   const inRange = (d, [a, b]) => d >= a && d <= b;
   function mapRow(coId, role, party) { const k = ekey(party); return state.partyMap.find((m) => m.co === coId && m.role === role && ekey(m.party) === k); }
+  // ---- VAT registration (UAE master data): only VAT-registered UAE companies are allocated invoices
+  function vatRec(name) {
+    const L = state.vatReg; if (!L.length || !name) return null;
+    const n = nkey(name), e = ekey(name);
+    return L.find((v) => nkey(v.name) === n) || L.find((v) => ekey(v.name) === e) || L.find((v) => { const k = nkey(v.name); return Math.min(k.length, n.length) >= 10 && (k.startsWith(n) || n.startsWith(k)); }) || null;
+  }
+  const vatOf = (name) => { const v = vatRec(name); return v ? v.vat : ''; };   // 'YES' | 'NO' | ''
+  const vatOk = (name) => vatOf(name) === 'YES';
   function eligible(coId, ch) {
     const rows = state.partyMap.filter((m) => m.co === coId && m.party);
     const both = new Set(rows.filter((m) => m.role === 'B').map((m) => ekey(m.party)).filter((k) => rows.some((x) => x.role === 'S' && ekey(x.party) === k)));
-    const get = (role, regs) => [...new Map(rows.filter((m) => m.role === role && regs.includes(m.region) && !both.has(ekey(m.party))).map((m) => [ekey(m.party), m.party])).values()];
+    const get = (role, regs) => [...new Map(rows.filter((m) => m.role === role && regs.includes(m.region) && !both.has(ekey(m.party)) && (m.region !== 'UAE' || vatOk(m.party))).map((m) => [ekey(m.party), m.party])).values()];
     if (ch === 'VAT') return { buyers: get('B', ['UAE']), suppliers: get('S', ['UAE']) };
     if (ch === 'BL') { let b = get('B', ['Other']); b = b.concat(get('B', ['HK'])); return { buyers: b, suppliers: get('S', ['UAE']) }; }
     return { buyers: get('B', ['HK']), suppliers: get('S', ['HK']) };
@@ -312,6 +345,34 @@
     const out = []; let d = a;
     while (d <= b) { const wd = new Date(d + 'T00:00:00Z').getUTCDay(); if (!state.plannerSettings.weekend.includes(wd)) out.push(d); d = addDays(d, 1); }
     return out;
+  }
+  const isBiz = (d) => !state.plannerSettings.weekend.includes(new Date(d + 'T00:00:00Z').getUTCDay());
+  const rollBiz = (d) => { let x = d; for (let k = 0; k < 7 && !isBiz(x); k++) x = addDays(x, 1); return x; };
+  function bizAdd(d, n) { let x = d, k = Math.abs(n); const st = n < 0 ? -1 : 1; while (k > 0) { x = addDays(x, st); if (isBiz(x)) k--; } return x; }
+  // Stock: the purchase is dated before the sale (lead days), so goods are always bought before they are sold.
+  // Cash: the supplier is paid on a different day from any collection of that company, at least cashGap days from its own collection.
+  function schedule(inv) {
+    const S = state.plannerSettings, gap = Math.max(1, +S.cashGap || 0);
+    if (!inv.pdManual || !inv.purchaseDate) inv.purchaseDate = bizAdd(inv.date, -Math.max(0, +S.leadDays || 0));
+    inv.collectBy = rollBiz(addDays(inv.date, +inv.creditDays || 0));
+    if (inv.payManual && inv.payBy) return inv;
+    const cols = new Set((state.invPlan || []).filter((x) => x.co === inv.co).map((x) => x.collectBy)); cols.add(inv.collectBy);
+    placePay(inv, cols, gap);
+    return inv;
+  }
+  // pay on a business day that is no company collection day and at least `gap` days from this invoice's own collection,
+  // moving away from that collection (and never before the purchase)
+  function placePay(inv, cols, gap) {
+    const free = (d) => isBiz(d) && !cols.has(d) && Math.abs(daysBetween(inv.collectBy, d)) >= gap;
+    const walk = (d, dir) => { for (let k = 0; k < 90; k++, d = addDays(d, dir)) if (free(d) && d >= inv.purchaseDate) return d; return null; };
+    const want = addDays(inv.purchaseDate, +inv.purchaseCredit || 0);
+    inv.payBy = want <= inv.collectBy ? walk(want, -1) || walk(addDays(inv.collectBy, gap), 1) : walk(want, 1);
+  }
+  // after many invoices change, re-place the planned payments of one company so none falls on any of its collection days
+  function respace(coId) {
+    const gap = Math.max(1, +state.plannerSettings.cashGap || 0), mine = state.invPlan.filter((x) => x.co === coId);
+    const cols = new Set(mine.map((x) => x.collectBy));
+    mine.forEach((x) => { if (!x.payManual && (x.status === 'suggested' || cols.has(x.payBy))) placePay(x, cols, gap); });
   }
   function productsFor(coId) { return state.productList.filter((p) => p.co === coId || !p.co); }
   function pickProduct(coId, hint, notId) {
@@ -348,9 +409,12 @@
     const range = periodRange(p), target = projFor(coId, ch, p);
     const have = state.invPlan.filter((i) => i.co === coId && i.channel === ch && inRange(i.date, range)).reduce((s, i) => s + (+i.net || 0), 0);
     const gap = target - have;
+    if (!state.vatReg.length) return { n: 0, why: 'load the VAT registration list first (VAT registration tab)' };
+    if (!vatOk(coName(coId))) return { n: 0, why: vatOf(coName(coId)) === 'NO' ? 'not VAT registered, so not allocated' : 'VAT status not given, so not allocated' };
     if (gap <= 1) return { n: 0, why: target ? 'already covered' : 'no projection' };
     const el = eligible(coId, ch);
-    if (!el.buyers.length) return { n: 0, why: `no ${ch === 'VAT' ? 'UAE' : ch === 'BL' ? 'overseas' : 'HK'} buyers in the mapping` };
+    if (!el.buyers.length) return { n: 0, why: `no ${ch === 'VAT' ? 'VAT-registered UAE' : ch === 'BL' ? 'overseas' : 'HK'} buyers in the mapping` };
+    if (ch !== 'HK' && !el.suppliers.length) return { n: 0, why: 'no VAT-registered UAE suppliers in the mapping' };
     const avg = +state.plannerSettings.avgInvoice[ch] || 500000, n = Math.max(1, Math.round(gap / avg)), sp = +state.plannerSettings.spread || 0;
     const w = Array.from({ length: n }, () => 1 - sp + Math.random() * 2 * sp), ws = w.reduce((a, b) => a + b, 0);
     const bu = useCount(coId, ch, range, 'buyer'), su = useCount(coId, ch, range, 'supplier');
@@ -366,8 +430,9 @@
         creditDays: creditFor(coId, 'B', buyer), purchaseCredit: creditFor(coId, 'S', supplier), note: '' };
       priceInvoice(inv, i === n - 1 ? left : (gap * w[i]) / ws);
       left -= inv.net;
-      state.invPlan.push(inv);
+      state.invPlan.push(inv); schedule(inv);
     }
+    respace(coId);
     return { n };
   }
   // pick another buyer, supplier, product and date for a suggested invoice; the amount stays about the same
@@ -382,30 +447,36 @@
     const net = +inv.net;
     if (prod) { inv.productId = prod.id; inv.product = prod.name; inv.unit = prod.unit || ''; } else if (brow && brow.product && !inv.productId) inv.product = brow.product;
     inv.creditDays = creditFor(inv.co, 'B', inv.buyer); inv.purchaseCredit = creditFor(inv.co, 'S', inv.supplier);
-    priceInvoice(inv, net);
+    inv.pdManual = false; inv.payManual = false;
+    priceInvoice(inv, net); schedule(inv); respace(inv.co);
   }
   function settledOf(invId, side) { return state.bankSettled.filter((s) => s.invId === invId && s.side === side).reduce((a, s) => a + (+s.amount || 0), 0); }
 
   // ================================================================ UI state
-  const ui = { tab: 'mapping', co: null, mapView: 'company', unlocked: {}, showFlags: false, projCo: null, period: 'Q1', ch: 'VAT', invCo: '', recFilter: 'open', bank: null, armed: null, showSettled: false };
-  const TABS = [['mapping', 'Buyer–supplier mapping', 'map'], ['projection', 'Projection', 'chart'], ['invoices', 'Invoice planning', 'doc'], ['recon', 'Reconciliation & credit', 'bank']];
+  const ui = { vatFilter: 'all', bankFilter: 'group', invView: 'weekly', ageSide: 'R', ageView: 'party', asOf: TODAY, tab: 'mapping', co: null, mapView: 'company', unlocked: {}, showFlags: false, projCo: null, period: 'Q1', ch: 'VAT', invCo: '', recFilter: 'open', bank: null, armed: null, showSettled: false };
+  const TABS = [['mapping', 'Buyer–supplier mapping', 'map'], ['projection', 'Projection', 'chart'], ['invoices', 'Invoice planning', 'doc'], ['recon', 'Reconciliation & credit', 'bank'], ['ageing', 'Ageing', 'clock'], ['vat', 'VAT registration', 'shield'], ['banks', 'Bank accounts', 'card']];
   const arm = (key) => { if (ui.armed === key) { ui.armed = null; return true; } ui.armed = key; render(); toast('Click again to confirm.'); setTimeout(() => { if (ui.armed === key) { ui.armed = null; render(); } }, 4000); return false; };
 
   function render() {
     invalidate();
     const f = flags(), errs = f.list.filter((x) => x.lvl === 'err').length + f.list.filter((x) => x.lvl === 'warn').length;
     const rem = reminders().filter((r) => r.balance > 0.5 && r.days <= 7).length;
-    const badge = { mapping: errs ? `<span class="cnt bad">${errs}</span>` : '', recon: rem ? `<span class="cnt bad">${rem}</span>` : '', invoices: (() => { const n = state.invPlan.filter((i) => i.status === 'suggested').length; return n ? `<span class="cnt">${n}</span>` : ''; })() };
+    const nBank = bankRows().filter((r) => r.group && r.st !== 'ok' && r.st !== 'none').length;
+    const badge = { banks: nBank ? `<span class="cnt">${nBank}</span>` : '', vat: state.vatReg.length ? '' : '<span class="cnt bad">!</span>', mapping: errs ? `<span class="cnt bad">${errs}</span>` : '', recon: rem ? `<span class="cnt bad">${rem}</span>` : '', invoices: (() => { const n = state.invPlan.filter((i) => i.status === 'suggested').length; return n ? `<span class="cnt">${n}</span>` : ''; })() };
     $('#nav').innerHTML = TABS.map(([k, l, ic]) => `<button data-tab="${k}" class="${ui.tab === k ? 'on' : ''}">${I[ic]}<span class="l">${l}</span>${badge[k] || ''}</button>`).join('');
     const nConf = state.invPlan.filter((i) => i.status === 'confirmed').length;
     $('#sidefoot').innerHTML = `${state.groupCos.length} companies, ${state.partyMap.length} mapping rows<br>${nConf} invoices confirmed<br><br>` +
       (Store.mode === 'server' ? `Signed in as <b>${esc(Store.user)}</b> &nbsp;<span id="save-status" style="${saveStatus[1] ? 'color:var(--bad)' : ''}">${saveStatus[0]}</span><br><a href="/account">Account</a>${Store.admin ? ' &nbsp; <a href="/users">Users</a>' : ''} &nbsp; <a href="#" data-act="logout">Log out</a>`
-        : 'Data stays in this browser.<br><a href="#" data-act="backup">Download backup</a> &nbsp; <a href="#" data-act="restore">Restore</a>');
+        : 'Data stays in this browser.<br><a href="#" data-act="backup">Download backup</a> &nbsp; <a href="#" data-act="restore">Restore</a>') +
+      `<div class="seg theme" role="group" aria-label="Appearance">${[['auto', 'Auto'], ['light', I.sun], ['dark', I.moon]].map(([k, l]) => `<button data-theme-set="${k}" class="${theme() === k ? 'on' : ''}" title="${k === 'auto' ? 'Match the system' : k[0].toUpperCase() + k.slice(1)}">${l}</button>`).join('')}</div>`;
     const v = $('#view');
     if (ui.tab === 'mapping') { $('#top').innerHTML = topBar('Buyer–supplier mapping'); v.innerHTML = viewMapping(); }
     else if (ui.tab === 'projection') { $('#top').innerHTML = topBar('Projection'); v.innerHTML = viewProjection(); }
     else if (ui.tab === 'invoices') { $('#top').innerHTML = topBar('Invoice planning', true); v.innerHTML = viewInvoices(); }
-    else { $('#top').innerHTML = topBar('Reconciliation & credit', true); v.innerHTML = viewRecon(); }
+    else if (ui.tab === 'recon') { $('#top').innerHTML = topBar('Reconciliation & credit', true); v.innerHTML = viewRecon(); }
+    else if (ui.tab === 'ageing') { $('#top').innerHTML = topBar('Ageing', 'asof'); v.innerHTML = viewAgeing(); }
+    else if (ui.tab === 'vat') { $('#top').innerHTML = topBar('VAT registration'); v.innerHTML = viewVat(); }
+    else { $('#top').innerHTML = topBar('Bank accounts'); v.innerHTML = viewBanks(); }
     requestAnimationFrame(() => $$('.rings circle[data-off]').forEach((c) => (c.style.strokeDashoffset = c.dataset.off)));
   }
   window.addEventListener('scroll', () => $('#top').classList.toggle('scrolled', window.scrollY > 4), { passive: true });
@@ -415,6 +486,7 @@
   }
   function coOpts(sel, blank) { return (blank != null ? `<option value="">${esc(blank)}</option>` : '') + state.groupCos.map((c) => `<option value="${c.id}" ${c.id === sel ? 'selected' : ''}>${esc(c.name)}</option>`).join(''); }
   function topBar(title, withPeriod) {
+    if (withPeriod === 'asof') return `<h1>${title}</h1><select data-ui="invCo" aria-label="Company">${coOpts(ui.invCo, 'All companies')}</select><label class="ctl">As of <input type="date" data-ui="asOf" value="${ui.asOf}"></label>`;
     return `<h1>${title}</h1>` + (withPeriod ? `<select data-ui="invCo" aria-label="Company">${coOpts(ui.invCo, 'All companies')}</select><select data-ui="period" aria-label="Period">${periodOpts()}</select>` : '');
   }
   const empty = (h, p, btn) => `<div class="card empty">${I.doc.replace('<svg', '<svg class="big"')}<h3>${h}</h3><p>${p}</p>${btn || ''}</div>`;
@@ -496,29 +568,31 @@
   function viewProjection() {
     if (!state.groupCos.length) return empty('No companies yet', 'Load the mapping workbook first (Buyer–supplier mapping tab).');
     const y = state.plannerSettings.year, by = y - 1;
-    let h = `<div class="card"><div class="card-head"><div><h2>How the ${y} projection is built</h2><p class="sub">Projected ${y} = the ${by} VAT file figure for the same quarter × (1 + % change). VAT = standard-rated sales (VAT 201 box 1), BL = zero-rated exports (box 4), HK-HK = sales outside UAE VAT (fill from the audit gap if not filed).</p></div>
+    let h = `<div class="card"><div class="card-head"><div><h2>How the ${y} projection is built</h2><p class="sub">Where the projection file gives a projected ${y} figure, that is the target; it is spread over quarters and channels in the shape of the ${by} VAT file, or by the channel split below if there is no VAT file. Otherwise projected ${y} = the ${by} VAT file × (1 + % change). VAT = box 1, BL = zero-rated exports (box 4), HK-HK = outside UAE VAT.</p></div>
       <div class="row"><label class="field">Plan year<input type="number" data-s="year" value="${y}" style="width:90px"></label><label class="field">% change on VAT file (all companies)<input type="number" step="0.1" data-proj="pct" value="${esc(state.projection27.pct)}" style="width:110px"></label>
-      <button class="btn" data-act="vat-template">VAT file template</button><button class="btn" data-act="import-vat">Load VAT file</button></div></div></div>`;
+      <button class="btn" data-act="import-proj">${I.down}Load projection file</button><button class="btn" data-act="vat-template">VAT file template</button><button class="btn" data-act="import-vat">${I.down}Load VAT file</button></div></div>
+      <div class="row" style="margin-top:6px"><span class="small muted">Channel split when there is no VAT file</span>${CHS.map((ch) => `<label class="ctl">${ch === 'HK' ? 'HK-HK' : ch} %<input type="number" data-mix="${ch}" value="${state.plannerSettings.mix[ch]}" style="width:70px"></label>`).join('')}</div></div>`;
     const tot = { a25: 0, a26: 0, b: [0, 0, 0], p: [0, 0, 0] };
-    h += `<div class="card"><h2>Company summary</h2><p class="sub">Click a company to enter its quarters. Leave "% change" blank to use the all-companies figure. "Check" compares the ${by} VAT file total with the ${by} audited figure.</p><div class="tw"><table><thead><tr><th>Company</th><th class="num">Audit ${by - 1}</th><th class="num">Audit ${by}</th><th class="num">YoY</th><th class="num">VAT file ${by}: VAT</th><th class="num">BL</th><th class="num">HK-HK</th><th class="num">Total</th><th class="num">% change</th><th class="num">Projected ${y}: VAT</th><th class="num">BL</th><th class="num">HK-HK</th><th class="num">Total</th><th>Check</th></tr></thead><tbody>`;
+    h += `<div class="card"><h2>Company summary</h2><p class="sub">Click a company to enter its quarters. Leave "% change" blank to use the all-companies figure. "Check" compares the ${by} VAT file total with the ${by} audited figure.</p><div class="tw"><table><thead><tr><th>Company</th><th class="num">${by - 1}</th><th class="num">${by}</th><th class="num">Growth</th><th class="num">Projected ${y} (file)</th><th class="num">Growth</th><th class="num">VAT file ${by}: VAT</th><th class="num">BL</th><th class="num">HK-HK</th><th class="num">Total</th><th class="num">% change</th><th class="num">Projected ${y}: VAT</th><th class="num">BL</th><th class="num">HK-HK</th><th class="num">Total</th><th>Check</th></tr></thead><tbody>`;
     state.groupCos.forEach((c) => {
       const P = pcRead(c.id), b = CHS.map((ch) => QS.reduce((s, q) => s + baseQ(c.id, q, ch), 0)), p = CHS.map((ch) => QS.reduce((s, q) => s + projQ(c.id, q, ch), 0));
       const bt = b[0] + b[1] + b[2], pt = p[0] + p[1] + p[2], yoy = P.a2025 && P.a2026 ? P.a2026 / P.a2025 - 1 : null;
       const diff = P.a2026 && bt ? bt / P.a2026 - 1 : null;
-      tot.a25 += +P.a2025 || 0; tot.a26 += +P.a2026 || 0; b.forEach((v, i) => { tot.b[i] += v; tot.p[i] += p[i]; });
+      tot.a25 += +P.a2025 || 0; tot.a26 += +P.a2026 || 0; tot.t = (tot.t || 0) + (+P.target || 0); b.forEach((v, i) => { tot.b[i] += v; tot.p[i] += p[i]; });
       h += `<tr class="${ui.projCo === c.id ? 'qrow' : ''}" data-cid="${c.id}"><td><a href="#" data-ui-set="projCo=${c.id}">${esc(c.name)}</a></td>
-        <td><input type="number" data-pc="a2025" value="${esc(P.a2025)}"></td><td><input type="number" data-pc="a2026" value="${esc(P.a2026)}"></td><td class="num">${pct(yoy)}</td>
+        <td><input type="number" data-pc="a2025" value="${esc(P.a2025)}" style="min-width:120px"></td><td><input type="number" data-pc="a2026" value="${esc(P.a2026)}" style="min-width:120px"></td><td class="num">${pct(yoy)}</td>
+        <td><input type="number" data-pc="target" value="${esc(P.target)}" style="min-width:130px"></td><td class="num">${pct(P.target && P.a2026 ? P.target / P.a2026 - 1 : null)}</td>
         ${b.map((v) => `<td class="num">${fmt(v)}</td>`).join('')}<td class="num"><b>${fmt(bt)}</b></td>
-        <td><input type="number" step="0.1" data-pc="pct" value="${esc(P.pct)}" placeholder="${esc(state.projection27.pct || 0)}" style="width:80px;min-width:70px"></td>
+        <td>${targetFor(c.id) ? '<span class="small muted">from file</span>' : `<input type="number" step="0.1" data-pc="pct" value="${esc(P.pct)}" placeholder="${esc(state.projection27.pct || 0)}" style="width:80px;min-width:70px">`}</td>
         ${p.map((v) => `<td class="num">${fmt(v)}</td>`).join('')}<td class="num"><b>${fmt(pt)}</b></td>
-        <td>${!bt ? '<span class="badge b-warn">No VAT file</span>' : diff == null ? '<span class="badge b-n">No audit</span>' : Math.abs(diff) <= 0.01 ? '<span class="badge b-good">Matches audit</span>' : `<span class="badge b-warn">${diff > 0 ? '+' : ''}${pct(diff)} vs audit</span>`}</td></tr>`;
+        <td>${!bt ? `<span class="badge ${targetFor(c.id) ? 'b-n' : 'b-warn'}">No VAT file</span>` : diff == null ? '<span class="badge b-n">No audit</span>' : Math.abs(diff) <= 0.01 ? '<span class="badge b-good">Matches audit</span>' : `<span class="badge b-warn">${diff > 0 ? '+' : ''}${pct(diff)} vs audit</span>`}</td></tr>`;
     });
-    h += `<tr class="tot"><td>Total</td><td class="num">${fmt(tot.a25)}</td><td class="num">${fmt(tot.a26)}</td><td class="num">${pct(tot.a25 ? tot.a26 / tot.a25 - 1 : null)}</td>${tot.b.map((v) => `<td class="num">${fmt(v)}</td>`).join('')}<td class="num">${fmt(tot.b[0] + tot.b[1] + tot.b[2])}</td><td></td>${tot.p.map((v) => `<td class="num">${fmt(v)}</td>`).join('')}<td class="num">${fmt(tot.p[0] + tot.p[1] + tot.p[2])}</td><td></td></tr></tbody></table></div></div>`;
+    h += `<tr class="tot"><td>Total</td><td class="num">${fmt(tot.a25)}</td><td class="num">${fmt(tot.a26)}</td><td class="num">${pct(tot.a25 ? tot.a26 / tot.a25 - 1 : null)}</td><td class="num">${fmt(tot.t)}</td><td class="num">${pct(tot.t && tot.a26 ? tot.t / tot.a26 - 1 : null)}</td>${tot.b.map((v) => `<td class="num">${fmt(v)}</td>`).join('')}<td class="num">${fmt(tot.b[0] + tot.b[1] + tot.b[2])}</td><td></td>${tot.p.map((v) => `<td class="num">${fmt(v)}</td>`).join('')}<td class="num">${fmt(tot.p[0] + tot.p[1] + tot.p[2])}</td><td></td></tr></tbody></table></div></div>`;
     if (ui.projCo && coById(ui.projCo)) {
-      const c = coById(ui.projCo), P = pcRead(c.id), k = 1 + pctFor(c.id) / 100;
-      h += `<div class="card"><div class="card-head"><div><h2>${esc(c.name)} – quarters</h2><p class="sub">${by} VAT file figures (net of VAT). % change used: ${fmt(pctFor(c.id), 1)}%.</p></div><button class="btn sm" data-act="fill-hk">Fill HK-HK from audit gap</button></div>
+      const c = coById(ui.projCo), P = pcRead(c.id), bt0 = baseTot(c.id), k = targetFor(c.id) && bt0 ? targetFor(c.id) / bt0 : 1 + pctFor(c.id) / 100;
+      h += `<div class="card"><div class="card-head"><div><h2>${esc(c.name)} – quarters</h2><p class="sub">${by} VAT file figures (net of VAT). ${targetFor(c.id) ? `Target from the projection file: AED ${fmt(targetFor(c.id))}.` : `% change used: ${fmt(pctFor(c.id), 1)}%.`}</p></div><div class="actions">${CHS.map((ch) => `<label class="ctl">${ch === 'HK' ? 'HK-HK' : ch} %<input type="number" data-cmix="${ch}" value="${esc((P.mix || {})[ch])}" placeholder="${state.plannerSettings.mix[ch]}" style="width:64px"></label>`).join('')}<button class="btn sm" data-act="fill-hk">Fill HK-HK from audit gap</button></div></div>
         <div class="tw"><table><thead><tr><th>Quarter</th><th class="num">${by} VAT (box 1)</th><th class="num">${by} BL export (box 4)</th><th class="num">${by} HK-HK</th><th class="num">${by} total</th><th class="num">${y} VAT</th><th class="num">${y} BL</th><th class="num">${y} HK-HK</th><th class="num">${y} total</th></tr></thead><tbody>
-        ${QS.map((q) => { const bq = (P.base || {})[q] || {}; const t = CHS.reduce((s, ch) => s + (+bq[ch] || 0), 0); return `<tr data-q="${q}"><td>${q}</td>${CHS.map((ch) => `<td><input type="number" data-base="${ch}" value="${esc(bq[ch])}"></td>`).join('')}<td class="num">${fmt(t)}</td>${CHS.map((ch) => `<td class="num">${fmt((+bq[ch] || 0) * k)}</td>`).join('')}<td class="num"><b>${fmt(t * k)}</b></td></tr>`; }).join('')}
+        ${QS.map((q) => { const bq = (P.base || {})[q] || {}; const t = CHS.reduce((s, ch) => s + (+bq[ch] || 0), 0); return `<tr data-q="${q}"><td>${q}</td>${CHS.map((ch) => `<td><input type="number" data-base="${ch}" value="${esc(bq[ch])}"></td>`).join('')}<td class="num">${fmt(t)}</td>${CHS.map((ch) => `<td class="num">${fmt(projQ(c.id, q, ch))}</td>`).join('')}<td class="num"><b>${fmt(CHS.reduce((a, ch) => a + projQ(c.id, q, ch), 0))}</b></td></tr>`; }).join('')}
         </tbody></table></div></div>`;
     }
     return h;
@@ -565,7 +639,9 @@
     if (!state.groupCos.length) return empty('No companies yet', 'Load the mapping workbook first.');
     const range = periodRange(ui.period), cos = scopeCos().map((c) => c.id), all = !ui.invCo;
     const inv = state.invPlan.filter((i) => cos.includes(i.co) && inRange(i.date, range));
-    let h = totalsCard();
+    let h = `<div class="seg lg"><button data-ui-set="invView=weekly" class="${ui.invView === 'weekly' ? 'on' : ''}">Weekly targets</button><button data-ui-set="invView=list" class="${ui.invView === 'list' ? 'on' : ''}">Invoices</button></div>`;
+    if (ui.invView === 'weekly') return h + weeklyView();
+    h += totalsCard();
     h += `<div class="seg lg">${CHS.map((ch) => `<button data-ui-set="ch=${ch}" class="${ui.ch === ch ? 'on' : ''}">${CH[ch]}<span class="cnt">${inv.filter((i) => i.channel === ch).length}</span></button>`).join('')}</div>`;
     const list = inv.filter((i) => i.channel === ui.ch).sort((a, b) => a.date.localeCompare(b.date) || coName(a.co).localeCompare(coName(b.co)));
     const nS = list.filter((i) => i.status === 'suggested').length;
@@ -575,8 +651,8 @@
       <button class="btn ${ui.armed === 'confirm-all' ? 'pri arm' : ''}" data-act="confirm-all" ${nS ? '' : 'disabled'}>${I.check}${ui.armed === 'confirm-all' ? 'Click again to confirm all' : 'Confirm all'}</button>
       <button class="btn danger ${ui.armed === 'clear-sugg' ? 'arm' : ''}" data-act="clear-sugg" ${nS ? '' : 'disabled'}>Clear suggested</button>
       <button class="btn" data-act="add-inv" ${all ? 'disabled title="Pick one company first"' : ''}>${I.plus}Invoice</button><button class="btn" data-act="export-inv">${I.up}Export</button></div></div>
-      <div class="tw"><table class="inv"><thead><tr><th>Status</th><th>Date</th><th>Invoice no.</th>${all ? '<th>Company</th>' : ''}<th>Buyer</th><th>Supplier (source)</th><th>Product</th><th class="num">Qty</th><th class="num">Rate</th><th class="num">Net</th><th class="num">VAT</th><th class="num">Gross</th><th class="num">Credit days</th><th>Collect by</th><th></th></tr></thead><tbody>`;
-    if (!list.length) h += `<tr><td colspan="15" class="empty">No ${CH[ui.ch]} in this period yet. Click <b>Suggest invoices</b> to plan them from the projection and the mapping.</td></tr>`;
+      <div class="tw"><table class="inv"><thead><tr><th>Status</th><th>Date</th><th>Invoice no.</th>${all ? '<th>Company</th>' : ''}<th>Buyer</th><th>Supplier (source)</th><th>Product</th><th class="num">Qty</th><th class="num">Rate</th><th class="num">Net</th><th class="num">VAT</th><th class="num">Gross</th><th class="num">Credit days</th><th>Collect by</th><th>Purchase date</th><th class="num">Purchase (net)</th><th>Pay by</th><th></th></tr></thead><tbody>`;
+    if (!list.length) h += `<tr><td colspan="18" class="empty">No ${CH[ui.ch]} in this period yet. Click <b>Suggest invoices</b> to plan them from the projection and the mapping.</td></tr>`;
     list.forEach((i) => {
       const s = i.status === 'suggested', el = eligible(i.co, i.channel), d = s ? '' : 'disabled';
       const sel = (f, opts) => `<select data-i="${f}" ${d}>${(opts.some((o) => ekey(o) === ekey(i[f])) || !i[f] ? opts : [i[f], ...opts]).map((o) => `<option ${ekey(o) === ekey(i[f]) ? 'selected' : ''}>${esc(o)}</option>`).join('')}${f === 'supplier' ? `<option value="" ${i[f] ? '' : 'selected'}>–</option>` : ''}</select>`;
@@ -587,19 +663,68 @@
         ${all ? `<td class="small">${esc(short(coName(i.co)))}</td>` : ''}<td>${sel('buyer', el.buyers)}</td><td>${sel('supplier', el.suppliers)}</td><td>${prod}</td>
         <td><input type="number" data-i="qty" value="${esc(i.qty)}" ${d} style="width:90px"></td><td><input type="number" step="0.01" data-i="rate" value="${esc(i.rate)}" ${d} style="width:90px"></td>
         <td>${i.qty != null && i.rate != null && i.rate !== '' ? `<span class="num">${fmt(i.net, 2)}</span>` : `<input type="number" data-i="net" value="${esc(i.net)}" ${d}>`}</td><td class="num">${fmt(i.vat, 2)}</td><td class="num">${fmt(i.gross, 2)}</td>
-        <td><input type="number" data-i="creditDays" value="${esc(i.creditDays)}" ${d} style="width:70px;min-width:60px"></td><td class="small">${dLabel(addDays(i.date, i.creditDays))}</td>
+        <td><input type="number" data-i="creditDays" value="${esc(i.creditDays)}" ${d} style="width:70px;min-width:60px"></td><td class="small">${dLabel(i.collectBy)}</td>
+        <td><input type="date" data-i="purchaseDate" value="${i.purchaseDate || ''}" ${d} style="width:130px">${i.purchaseDate > i.date ? '<span class="flag err">After the sale: no stock</span>' : ''}</td><td class="num">${fmt(i.costNet, 2)}</td>
+        <td><input type="date" data-i="payBy" value="${i.payBy || ''}" ${d} style="width:130px">${i.payBy === i.collectBy ? '<span class="flag err">Same day as collection</span>' : ''}</td>
         <td class="actions">${s ? `<button class="btn icon" data-act="reshuffle" title="Reshuffle: another buyer, supplier, product and date">${I.shuffle}</button><button class="btn icon pri" data-act="confirm" title="Confirm invoice">${I.check}</button><button class="btn icon danger" data-act="del-inv" title="Remove">${I.x}</button>` : `<button class="btn sm" data-act="unconfirm" title="Back to suggested">Undo</button>`}</td></tr>`;
     });
     const sum = (f, pr) => list.filter(pr).reduce((a, i) => a + (+i[f] || 0), 0);
-    if (list.length) h += `<tr class="tot"><td colspan="${all ? 9 : 8}">Total <span class="muted" style="font-weight:400">&nbsp; confirmed ${fmt(sum('net', (i) => i.status === 'confirmed'))}, suggested ${fmt(sum('net', (i) => i.status === 'suggested'))}</span></td><td class="num">${fmt(sum('net', () => 1))}</td><td class="num">${fmt(sum('vat', () => 1))}</td><td class="num">${fmt(sum('gross', () => 1))}</td><td colspan="3"></td></tr>`;
+    if (list.length) h += `<tr class="tot"><td colspan="${all ? 9 : 8}">Total <span class="muted" style="font-weight:400">&nbsp; confirmed ${fmt(sum('net', (i) => i.status === 'confirmed'))}, suggested ${fmt(sum('net', (i) => i.status === 'suggested'))}</span></td><td class="num">${fmt(sum('net', () => 1))}</td><td class="num">${fmt(sum('vat', () => 1))}</td><td class="num">${fmt(sum('gross', () => 1))}</td><td colspan="3"></td><td class="num">${fmt(sum('costNet', () => 1))}</td><td colspan="2"></td></tr>`;
     h += `</tbody></table></div></div>`;
     h += `<div class="card"><h2>Planning settings</h2><div class="row">
       ${CHS.map((ch) => `<label class="field">Typical ${ch === 'HK' ? 'HK-HK' : ch} invoice (AED)<input type="number" data-avg="${ch}" value="${state.plannerSettings.avgInvoice[ch]}"></label>`).join('')}
       <label class="field">Size variation ±%<input type="number" data-s="spread" data-pct="1" value="${Math.round(state.plannerSettings.spread * 100)}" style="width:80px"></label>
       <label class="field">GP margin % (supplier cost)<input type="number" step="0.1" data-s="margin" data-pct="1" value="${r2(state.plannerSettings.margin * 100)}" style="width:90px"></label>
       <label class="field">Default credit days – sales<input type="number" data-s="saleCredit" value="${state.plannerSettings.saleCredit}" style="width:90px"></label>
-      <label class="field">– purchases<input type="number" data-s="purchaseCredit" value="${state.plannerSettings.purchaseCredit}" style="width:90px"></label></div></div>`;
+      <label class="field">– purchases<input type="number" data-s="purchaseCredit" value="${state.plannerSettings.purchaseCredit}" style="width:90px"></label>
+      <label class="field">Buy before selling (business days)<input type="number" data-s="leadDays" value="${state.plannerSettings.leadDays}" style="width:90px"></label>
+      <label class="field">Gap between collection and payment (days)<input type="number" data-s="cashGap" value="${state.plannerSettings.cashGap}" style="width:90px"></label></div></div>`;
     return h;
+  }
+  // weeks (Monday to Sunday) that overlap the period
+  function weeksOf([a, b]) {
+    const out = []; let m = addDays(a, -((new Date(a + 'T00:00:00Z').getUTCDay() + 6) % 7));
+    while (m <= b) { out.push([m, addDays(m, 6)]); m = addDays(m, 7); }
+    return out;
+  }
+  // weekly sales and purchase targets per company: the period's projection spread evenly over its business days;
+  // each day's purchase falls leadDays business days before the sale it supplies
+  function weeklyView() {
+    const range = periodRange(ui.period), weeks = weeksOf(range), cos = scopeCos(), S = state.plannerSettings;
+    const days = businessDays(...range), wk = (d) => weeks.findIndex(([x, y]) => d >= x && d <= y);
+    const thisWk = wk(TODAY), lead = Math.max(0, +S.leadDays || 0), m = 1 - (+S.margin || 0);
+    const data = cos.map((c) => {
+      const alloc = !state.vatReg.length || vatOk(c.name);
+      const rate = days.length && alloc ? projFor(c.id, null, ui.period) / days.length : 0;
+      const sT = weeks.map(() => 0), pT = weeks.map(() => 0), sA = weeks.map(() => 0), pA = weeks.map(() => 0), sP = weeks.map(() => 0), pP = weeks.map(() => 0);
+      days.forEach((d) => { sT[wk(d)] += rate; const pd = bizAdd(d, -lead), k = wk(pd); pT[k >= 0 ? k : 0] += rate * m; });
+      let stockIssue = 0;
+      state.invPlan.forEach((i) => {
+        if (i.co !== c.id) return;
+        const ks = wk(i.date), kp = wk(i.purchaseDate || i.date), conf = i.status === 'confirmed';
+        if (inRange(i.date, range) && ks >= 0) (conf ? sA : sP)[ks] += +i.net || 0;
+        if (inRange(i.purchaseDate || i.date, [weeks[0][0], range[1]]) && kp >= 0) (conf ? pA : pP)[kp] += +i.costNet || 0;
+        if (i.purchaseDate > i.date) stockIssue++;
+      });
+      return { c, sT, pT, sA, pA, sP, pP, stockIssue, alloc };
+    });
+    const head = `<tr><th>Company</th>${weeks.map(([x], k) => `<th class="num ${k === thisWk ? 'now' : ''}">${dLabel(x).slice(0, 6)}</th>`).join('')}<th class="num">Total</th></tr>`;
+    const cell = (t, a, p, k) => {
+      const past = k < 0 ? range[1] < TODAY : thisWk < 0 ? weeks[k][1] < TODAY : k < thisWk, cur = k >= 0 && k === thisWk;
+      const cls = !t ? '' : a >= t - 1 ? 'good' : past ? 'bad' : cur && a < t ? 'warn' : '';
+      return `<td class="num wk ${k === thisWk ? 'now' : ''}"><b>${t ? fmtM(t) : '–'}</b><span class="act ${cls}">${a ? fmtM(a) : '0'}${p ? ` <i>+${fmtM(p)}</i>` : ''}</span></td>`;
+    };
+    const table = (key, keyA, keyP) => {
+      const T = weeks.map(() => [0, 0, 0]); let tt = [0, 0, 0];
+      const rows = data.map((d) => { d[key].forEach((v, k) => { T[k][0] += v; T[k][1] += d[keyA][k]; T[k][2] += d[keyP][k]; }); const s = [d[key], d[keyA], d[keyP]].map((a) => a.reduce((x, y) => x + y, 0)); tt = tt.map((v, i) => v + s[i]);
+        return `<tr><td>${esc(short(d.c.name))}${d.alloc ? '' : ' <span class="badge b-n">Not VAT registered</span>'}${d.stockIssue && key === 'pT' ? ` <span class="badge b-bad">${d.stockIssue} sold before bought</span>` : ''}</td>${d[key].map((v, k) => cell(v, d[keyA][k], d[keyP][k], k)).join('')}${cell(s[0], s[1], s[2], -1)}</tr>`; }).join('');
+      return rows + `<tr class="tot"><td>Total</td>${T.map((v, k) => cell(v[0], v[1], v[2], k)).join('')}${cell(tt[0], tt[1], tt[2], -1)}</tr>`;
+    };
+    const issues = data.reduce((a, d) => a + d.stockIssue, 0);
+    return `<div class="card"><div class="card-head"><div><h2>Sales targets by week, ${periodLabel(ui.period)}</h2><p class="sub">Target in bold; below it, confirmed sales, plus suggested in grey. Net of VAT. Green = target met; red = a past week that fell short.</p></div></div>
+      <div class="tw"><table class="weekly">${head}<tbody>${table('sT', 'sA', 'sP')}</tbody></table></div></div>
+      <div class="card"><div class="card-head"><div><h2>Purchase targets by week ${issues ? `<span class="badge b-bad">${issues} invoices sold before bought</span>` : '<span class="badge b-good">Stock always bought before it is sold</span>'}</h2><p class="sub">Purchases are planned ${lead} business days before the sales they supply, at sales × (1 − GP margin ${pct(+S.margin, 1)}). Below the target: confirmed purchases, plus suggested in grey.</p></div></div>
+      <div class="tw"><table class="weekly">${head}<tbody>${table('pT', 'pA', 'pP')}</tbody></table></div></div>`;
   }
 
   // ---------------------------------------------------------------- view: reconciliation & credit
@@ -607,9 +732,9 @@
     const out = [];
     state.invPlan.forEach((i) => {
       if (i.status !== 'confirmed') return;
-      const got = settledOf(i.id, 'collect'), due = addDays(i.date, i.creditDays || 0);
+      const got = settledOf(i.id, 'collect'), due = i.collectBy || addDays(i.date, i.creditDays || 0);
       out.push({ inv: i, side: 'collect', party: i.buyer, due, days: daysBetween(TODAY, due), amount: +i.gross || 0, settled: got, balance: r2((+i.gross || 0) - got) });
-      if (i.supplier) { const paid = settledOf(i.id, 'pay'), pdue = addDays(i.date, i.purchaseCredit || 0); out.push({ inv: i, side: 'pay', party: i.supplier, due: pdue, days: daysBetween(TODAY, pdue), amount: +i.costGross || 0, settled: paid, balance: r2((+i.costGross || 0) - paid) }); }
+      if (i.supplier) { const paid = settledOf(i.id, 'pay'), pdue = i.payBy || addDays(i.date, i.purchaseCredit || 0); out.push({ inv: i, side: 'pay', party: i.supplier, due: pdue, days: daysBetween(TODAY, pdue), amount: +i.costGross || 0, settled: paid, balance: r2((+i.costGross || 0) - paid) }); }
     });
     return out.sort((a, b) => a.due.localeCompare(b.due));
   }
@@ -621,7 +746,7 @@
     cos.forEach((c) => {
       const inv = state.invPlan.filter((i) => i.co === c.id && i.status === 'confirmed' && inRange(i.date, range));
       const pj = projFor(c.id, null, ui.period), net = inv.reduce((s, i) => s + (+i.net || 0), 0), gross = inv.reduce((s, i) => s + (+i.gross || 0), 0);
-      const col = inv.reduce((s, i) => s + settledOf(i.id, 'collect'), 0), od = inv.filter((i) => addDays(i.date, i.creditDays || 0) < TODAY).reduce((s, i) => s + Math.max(0, (+i.gross || 0) - settledOf(i.id, 'collect')), 0);
+      const col = inv.reduce((s, i) => s + settledOf(i.id, 'collect'), 0), od = inv.filter((i) => (i.collectBy || addDays(i.date, i.creditDays || 0)) < TODAY).reduce((s, i) => s + Math.max(0, (+i.gross || 0) - settledOf(i.id, 'collect')), 0);
       const pur = inv.reduce((s, i) => s + (i.supplier ? +i.costGross || 0 : 0), 0), paid = inv.reduce((s, i) => s + settledOf(i.id, 'pay'), 0);
       const v = [pj, net, null, gross, col, gross - col, od, pur, paid, pur - paid]; v.forEach((x, k) => { if (x != null) T[k] += x; });
       h += `<tr><td>${esc(c.name)}</td><td class="num">${fmt(pj)}</td><td class="num">${fmt(net)}</td><td>${meter(pj ? net / pj : null, el)}</td><td class="num">${fmt(gross)}</td><td class="num">${fmt(col)}</td><td class="num">${fmt(gross - col)}</td><td class="num" style="${od > 0.5 ? 'color:var(--bad);font-weight:650' : ''}">${fmt(od)}</td><td class="num">${fmt(pur)}</td><td class="num">${fmt(paid)}</td><td class="num">${fmt(pur - paid)}</td></tr>`;
@@ -632,7 +757,7 @@
     let rs = reminders().filter((r) => ids.has(r.inv.co));
     const nOver = rs.filter((r) => r.balance > 0.5 && r.days < 0).length, nWeek = rs.filter((r) => r.balance > 0.5 && r.days >= 0 && r.days <= 7).length;
     if (ui.recFilter === 'open') rs = rs.filter((r) => r.balance > 0.5); else if (ui.recFilter === 'collect' || ui.recFilter === 'pay') rs = rs.filter((r) => r.balance > 0.5 && r.side === ui.recFilter); else if (ui.recFilter === 'due') rs = rs.filter((r) => r.balance > 0.5 && r.days <= 7);
-    h += `<div class="card"><div class="card-head"><div><h2>Credit period reminders</h2><p class="sub">Collect by = invoice date + the buyer's credit days. Pay by = invoice date + the supplier's credit days (purchase = net × (1 − GP margin), with VAT for UAE suppliers). Today: ${dLabel(TODAY)}.</p></div>
+    h += `<div class="card"><div class="card-head"><div><h2>Credit period reminders</h2><p class="sub">Collect by = sale date + the buyer's credit days. Pay by = purchase date + the supplier's credit days, moved so it is never on a collection day and at least ${state.plannerSettings.cashGap} days from its own collection. Today: ${dLabel(TODAY)}.</p></div>
       <div class="row"><span class="badge ${nOver ? 'b-bad' : 'b-good'}">${nOver} overdue</span><span class="badge ${nWeek ? 'b-warn' : 'b-good'}">${nWeek} due within 7 days</span>
       <div class="seg">${[['open', 'All open'], ['due', 'Overdue / 7 days'], ['collect', 'To collect'], ['pay', 'To pay'], ['all', 'Incl. settled']].map(([k, l]) => `<button data-ui-set="recFilter=${k}" class="${ui.recFilter === k ? 'on' : ''}">${l}</button>`).join('')}</div></div></div>
       <div class="tw"><table><thead><tr><th>Due</th><th>Status</th><th>Type</th><th>Company</th><th>Party</th><th>Invoice</th><th class="num">Amount</th><th class="num">Settled</th><th class="num">Balance</th><th>Record bank settlement</th></tr></thead><tbody>
@@ -650,6 +775,148 @@
         </tbody></table></div><div class="row" style="margin-top:10px"><button class="btn pri" data-act="bank-apply">Save ticked matches</button><button class="btn" data-act="bank-cancel">Discard</button></div>`;
     }
     return h + '</div>';
+  }
+  const BUCKETS = [['Not due', -1e9, 0], ['1–30', 1, 30], ['31–60', 31, 60], ['61–90', 61, 90], ['Over 90', 91, 1e9]];
+  function ageingRows(side, asOf, cos) {
+    const out = [];
+    state.invPlan.forEach((i) => {
+      if (i.status !== 'confirmed' || !cos.has(i.co)) return;
+      const R = side === 'R', start = R ? i.date : i.purchaseDate || i.date; if (start > asOf) return;
+      if (!R && !i.supplier) return;
+      const amt = R ? +i.gross || 0 : +i.costGross || 0, due = R ? i.collectBy : i.payBy;
+      const done = state.bankSettled.filter((x) => x.invId === i.id && x.side === (R ? 'collect' : 'pay') && x.date <= asOf).reduce((a, x) => a + (+x.amount || 0), 0);
+      const bal = r2(amt - done); if (bal <= 0.5) return;
+      const od = daysBetween(due, asOf), b = BUCKETS.findIndex(([, lo, hi]) => od >= lo && od <= hi);
+      out.push({ inv: i, party: R ? i.buyer : i.supplier, due, od, bal, b });
+    });
+    return out;
+  }
+  function viewAgeing() {
+    if (!state.groupCos.length) return empty('No companies yet', 'Load the mapping workbook first.');
+    const cos = new Set(scopeCos().map((c) => c.id)), R = ui.ageSide === 'R', rows = ageingRows(ui.ageSide, ui.asOf, cos);
+    const tot = BUCKETS.map((_, k) => rows.filter((r) => r.b === k).reduce((a, r) => a + r.bal, 0)), all = tot.reduce((a, b) => a + b, 0);
+    let h = `<div class="toolbar"><div class="seg"><button data-ui-set="ageSide=R" class="${R ? 'on' : ''}">Receivables</button><button data-ui-set="ageSide=P" class="${!R ? 'on' : ''}">Payables</button></div>
+      <div class="seg"><button data-ui-set="ageView=party" class="${ui.ageView === 'party' ? 'on' : ''}">By party</button><button data-ui-set="ageView=inv" class="${ui.ageView === 'inv' ? 'on' : ''}">By invoice</button></div><span class="sp"></span><button class="btn" data-act="export-ageing">${I.up}Export</button></div>
+      <div class="card"><h2>${R ? 'Owed to us' : 'We owe'} as of ${dLabel(ui.asOf)}</h2><p class="sub">${R ? 'Confirmed sales not yet collected' : 'Purchases for confirmed sales not yet paid'}, aged by days past the ${R ? 'collect-by' : 'pay-by'} date. Gross, in AED.</p>
+      <div class="figs ages">${BUCKETS.map(([l], k) => `<div class="fig ${k >= 3 && tot[k] > 0.5 ? 'bad' : ''}"><div class="l">${k ? l + ' days' : l}</div><div class="v">${fmtM(tot[k])}</div><div class="n">${all ? pct(tot[k] / all, 0) : '–'}</div></div>`).join('')}<div class="fig"><div class="l">Total</div><div class="v">${fmtM(all)}</div><div class="n">${rows.length} invoices</div></div></div>
+      <div class="agebar">${BUCKETS.map((_, k) => (tot[k] > 0 ? `<span class="a${k}" style="flex:${tot[k]}" title="${BUCKETS[k][0]}: ${fmt(tot[k])}"></span>` : '')).join('')}</div></div>`;
+    const bh = BUCKETS.map(([l], k) => `<th class="num">${k ? l : l}</th>`).join('');
+    if (ui.ageView === 'party') {
+      h += `<div class="card"><div class="tw"><table><thead><tr><th>${R ? 'Buyer' : 'Supplier'}</th>${bh}<th class="num">Total</th></tr></thead><tbody>`;
+      scopeCos().forEach((c) => {
+        const cr = rows.filter((r) => r.inv.co === c.id); if (!cr.length) return;
+        const parties = [...new Set(cr.map((r) => r.party))].sort();
+        const sumB = (rs) => BUCKETS.map((_, k) => rs.filter((r) => r.b === k).reduce((a, r) => a + r.bal, 0));
+        const ct = sumB(cr);
+        h += `<tr class="grp"><td>${esc(c.name)}</td>${ct.map((v) => `<td class="num">${v ? fmt(v) : ''}</td>`).join('')}<td class="num">${fmt(ct.reduce((a, b) => a + b, 0))}</td></tr>`;
+        parties.forEach((p) => { const v = sumB(cr.filter((r) => r.party === p)); h += `<tr><td style="padding-left:34px">${esc(p)}</td>${v.map((x, k) => `<td class="num ${k >= 3 && x ? 'neg' : ''}">${x ? fmt(x) : ''}</td>`).join('')}<td class="num">${fmt(v.reduce((a, b) => a + b, 0))}</td></tr>`; });
+      });
+      h += `<tr class="tot"><td>Total</td>${tot.map((v) => `<td class="num">${fmt(v)}</td>`).join('')}<td class="num">${fmt(all)}</td></tr></tbody></table></div></div>`;
+    } else {
+      h += `<div class="card"><div class="tw"><table><thead><tr><th>Company</th><th>${R ? 'Buyer' : 'Supplier'}</th><th>Invoice</th><th>${R ? 'Sale' : 'Purchase'} date</th><th>Due</th><th class="num">Days past due</th><th>Bucket</th><th class="num">Balance</th></tr></thead><tbody>
+        ${rows.sort((a, b) => b.od - a.od).map((r) => `<tr><td>${esc(short(coName(r.inv.co)))}</td><td>${esc(r.party)}</td><td>${esc(r.inv.invNo || 'No number yet')}, ${r.inv.channel}</td><td>${dLabel(R ? r.inv.date : r.inv.purchaseDate)}</td><td>${dLabel(r.due)}</td><td class="num">${r.od > 0 ? r.od : ''}</td><td><span class="badge ${r.b === 0 ? 'b-n' : r.b <= 2 ? 'b-warn' : 'b-bad'}">${BUCKETS[r.b][0]}</span></td><td class="num">${fmt(r.bal, 2)}</td></tr>`).join('') || `<tr><td colspan="8" class="muted">Nothing outstanding on ${dLabel(ui.asOf)}.</td></tr>`}
+        </tbody></table></div></div>`;
+    }
+    return h;
+  }
+  // ---------------------------------------------------------------- view: VAT registration
+  function vatRows() {
+    const out = state.vatReg.map((v) => ({ v, name: v.name, listed: true }));
+    const seen = new Set(out.map((r) => nkey(r.name)));
+    const add = (n) => { if (!n || vatRec(n) || seen.has(nkey(n))) return; seen.add(nkey(n)); out.push({ v: null, name: n, listed: false }); };
+    state.groupCos.forEach((c) => add(c.name));
+    state.partyMap.forEach((m) => { if (m.region === 'UAE') add(m.party); });
+    out.forEach((r) => {
+      const v = r.v || vatRec(r.name); r.vat = v ? v.vat : ''; r.ct = v ? v.ct : ''; r.remarks = v ? v.remarks : '';
+      r.group = state.groupCos.some((c) => vatRec(c.name) === r.v && r.v ? true : nkey(c.name) === nkey(r.name));
+      const k = ekey(r.name); r.uses = new Set(state.partyMap.filter((m) => m.region === 'UAE' && (r.v ? vatRec(m.party) === r.v : ekey(m.party) === k)).map((m) => m.co)).size;
+    });
+    return out;
+  }
+  const YN = (v) => (v === 'YES' ? 'Yes' : v === 'NO' ? 'No' : 'Not given');
+  function viewVat() {
+    const rows = vatRows(), nY = rows.filter((r) => r.vat === 'YES').length, nN = rows.filter((r) => r.vat === 'NO').length, nU = rows.length - nY - nN;
+    const head = `<div class="card"><div class="card-head"><div><h2>Only VAT-registered UAE companies are allocated invoices</h2><p class="sub">A group company that is not VAT registered gets no suggested invoices, and a UAE buyer or supplier that is not VAT registered is never picked for one. HK and overseas parties are not affected. The status comes from the UAE master data; you can change it here.</p></div>
+      <div class="actions"><button class="btn pri" data-act="import-vat-reg">${I.down}Load UAE master data</button><button class="btn" data-act="export-vat-reg" ${rows.length ? '' : 'disabled'}>${I.up}Export</button></div></div>`;
+    if (!state.vatReg.length) return head + `<div class="empty-in">No VAT registration list yet. Load the UAE master data workbook (columns Company name, VAT, CT). Until then no invoices can be suggested.</div></div>`;
+    let h = head + `<div class="figs"><div class="fig good"><div class="l">VAT registered</div><div class="v">${nY}</div><div class="n">allocated</div></div><div class="fig ${nN ? 'bad' : ''}"><div class="l">Not registered</div><div class="v">${nN}</div><div class="n">not allocated</div></div><div class="fig ${nU ? 'bad' : ''}"><div class="l">Status not given</div><div class="v">${nU}</div><div class="n">not allocated</div></div><div class="fig"><div class="l">Group companies not allocated</div><div class="v">${rows.filter((r) => r.group && r.vat !== 'YES').length}</div><div class="n">of ${state.groupCos.length}</div></div></div></div>`;
+    h += `<div class="toolbar"><div class="seg">${[['all', 'All'], ['no', 'Not allocated'], ['group', 'Group companies'], ['used', 'Used in the mapping']].map(([k, l]) => `<button data-ui-set="vatFilter=${k}" class="${ui.vatFilter === k ? 'on' : ''}">${l}</button>`).join('')}</div></div>`;
+    const list = rows.filter((r) => ui.vatFilter === 'no' ? r.vat !== 'YES' : ui.vatFilter === 'group' ? r.group : ui.vatFilter === 'used' ? r.uses > 0 : true);
+    h += `<div class="card"><div class="tw"><table><thead><tr><th>UAE company</th><th>VAT registered</th><th>CT registered</th><th>Group company</th><th class="num">Used by</th><th>Invoice allocation</th><th>Remarks (master data)</th></tr></thead><tbody>
+      ${list.map((r) => `<tr data-vk="${esc(r.name)}"><td>${esc(r.name)}</td><td><select data-vat="vat">${['YES', 'NO', ''].map((x) => `<option value="${x}" ${r.vat === x ? 'selected' : ''}>${YN(x)}</option>`).join('')}</select></td><td>${YN(r.ct)}</td><td>${r.group ? '<span class="badge b-acc">Group</span>' : ''}</td><td class="num">${r.uses || ''}</td>
+        <td>${r.vat === 'YES' ? `<span class="badge b-good">${I.check}Allocated</span>` : `<span class="badge b-bad">Not allocated</span>`}</td><td class="wrap small muted">${esc(r.listed ? r.remarks : 'Not in the UAE master data')}</td></tr>`).join('') || '<tr><td colspan="7" class="muted">Nothing to show.</td></tr>'}
+      </tbody></table></div></div>`;
+    return h;
+  }
+  async function importVatReg() {
+    const file = await pickFile('.xlsx,.xls,.csv'); if (!file) return;
+    const n = readVatReg(await readSheets(file));
+    save(); render(); toast(n ? `VAT status loaded for ${n} UAE companies.` : 'No sheet with Company name and VAT columns found.');
+  }
+  function readVatReg(sh) {
+    const yn = (v) => { const x = String(v == null ? '' : v).trim().toUpperCase(); return /^(Y|YES)$/.test(x) ? 'YES' : /^(N|NO)$/.test(x) ? 'NO' : ''; };
+    let n = 0;
+    Object.entries(sh).forEach(([nm, rows]) => {
+      if (/bank/i.test(nm)) return;
+      const t = findTable(rows, { name: ['company name', 'uae company'], vat: ['vat registered', 'vat'], ct: opt(['ct registered', 'ct']), rem: opt(['remarks', 'master data remarks']) }); if (!t) return;
+      t.body.forEach((r) => {
+        const name = String(r[t.idx.name] || '').replace(/\s+/g, ' ').trim(); if (!name || /^company/i.test(name)) return;
+        const ex = state.vatReg.find((v) => nkey(v.name) === nkey(name));
+        const v = ex || { id: uid(), name }; v.vat = yn(r[t.idx.vat]); v.ct = t.idx.ct >= 0 ? yn(r[t.idx.ct]) : v.ct || ''; v.remarks = t.idx.rem >= 0 ? String(r[t.idx.rem] || '').trim() : v.remarks || '';
+        if (/^not in the uae master/i.test(v.remarks)) return;
+        if (!ex) state.vatReg.push(v); n++;
+      });
+    });
+    return n;
+  }
+
+  // ---------------------------------------------------------------- view: bank accounts
+  const BF = [['bank', 'Bank name', 150], ['acctName', 'Account name', 190], ['acctNo', 'Account number', 150], ['iban', 'IBAN', 220], ['swift', 'SWIFT / BIC', 110], ['currency', 'Currency', 70], ['branch', 'Branch', 120]];
+  function bankRec(name) { const k = nkey(name); return state.bankAccts.find((b) => nkey(b.name) === k); }
+  function bankRows() {
+    const names = new Map();
+    state.groupCos.forEach((c) => names.set(nkey(c.name), { name: c.name, group: true }));
+    state.vatReg.forEach((v) => { const k = nkey(v.name); if (![...names.values()].some((x) => x.group && vatRec(x.name) === v) && !names.has(k)) names.set(k, { name: v.name, group: false }); });
+    state.bankAccts.forEach((b) => { if (!names.has(nkey(b.name))) names.set(nkey(b.name), { name: b.name, group: false }); });
+    return [...names.values()].map((r) => {
+      const b = bankRec(r.name) || {}; r.b = b;
+      const ib = String(b.iban || '').replace(/\s+/g, '').toUpperCase();
+      r.ibanBad = !!ib && !/^AE\d{21}$/.test(ib);
+      r.st = b.active === 'No' ? 'none' : b.active === 'Yes' ? (b.bank && (b.acctNo || b.iban) && !r.ibanBad ? 'ok' : 'need') : 'ask';
+      return r;
+    });
+  }
+  function viewBanks() {
+    const all = bankRows(), list = all.filter((r) => ui.bankFilter === 'all' || (ui.bankFilter === 'group' ? r.group : r.st === 'need' || r.st === 'ask'));
+    const c = (st) => all.filter((r) => r.group && r.st === st).length;
+    let h = `<div class="card"><div class="card-head"><div><h2>Does each company have an active bank account?</h2><p class="sub">Set Active to Yes or No for every company. Where it is Yes, the bank details are needed: bank name and the account number or IBAN (a UAE IBAN is AE followed by 21 digits). The UAE master data has no bank details, so they are entered here or loaded from the Bank Accounts tab of the mapping workbook.</p></div>
+      <div class="actions"><button class="btn" data-act="import-banks">${I.down}Load bank details</button><button class="btn" data-act="export-banks">${I.up}Export</button></div></div>
+      <div class="figs"><div class="fig good"><div class="l">Active, details complete</div><div class="v">${c('ok')}</div><div class="n">group companies</div></div><div class="fig ${c('need') ? 'bad' : ''}"><div class="l">Active, details needed</div><div class="v">${c('need')}</div><div class="n">group companies</div></div><div class="fig"><div class="l">No active account</div><div class="v">${c('none')}</div><div class="n">group companies</div></div><div class="fig ${c('ask') ? 'bad' : ''}"><div class="l">Not confirmed yet</div><div class="v">${c('ask')}</div><div class="n">of ${all.filter((r) => r.group).length} group companies</div></div></div></div>`;
+    h += `<div class="toolbar"><div class="seg">${[['group', 'Group companies'], ['open', 'Needs attention'], ['all', 'All UAE companies']].map(([k, l]) => `<button data-ui-set="bankFilter=${k}" class="${ui.bankFilter === k ? 'on' : ''}">${l}</button>`).join('')}</div></div>`;
+    const ST = { ok: `<span class="badge b-good">${I.check}Complete</span>`, need: '<span class="badge b-bad">Details needed</span>', none: '<span class="badge b-n">No active account</span>', ask: '<span class="badge b-warn">To confirm</span>' };
+    h += `<div class="card"><div class="tw"><table class="banks"><thead><tr><th>Company</th><th>Active account</th>${BF.map(([, l]) => `<th>${l}</th>`).join('')}<th>Status</th></tr></thead><tbody>
+      ${list.map((r) => { const off = r.b.active === 'No' ? 'disabled' : ''; return `<tr data-bk="${esc(r.name)}"><td>${esc(r.name)}${r.group ? ' <span class="badge b-acc">Group</span>' : ''}</td>
+        <td><select data-b="active"><option value="" ${!r.b.active ? 'selected' : ''}>–</option><option ${r.b.active === 'Yes' ? 'selected' : ''}>Yes</option><option ${r.b.active === 'No' ? 'selected' : ''}>No</option></select></td>
+        ${BF.map(([f, , w]) => `<td><input data-b="${f}" value="${esc(r.b[f] == null ? (f === 'currency' ? 'AED' : '') : r.b[f])}" ${off} style="width:${w}px;min-width:${Math.min(w, 90)}px">${f === 'iban' && r.ibanBad ? '<span class="flag err">Check the IBAN: AE + 21 digits</span>' : ''}</td>`).join('')}
+        <td>${ST[r.st]}</td></tr>`; }).join('') || '<tr><td colspan="10" class="muted">Nothing needs attention.</td></tr>'}
+      </tbody></table></div></div>`;
+    return h;
+  }
+  function readBanks(sh) {
+    let n = 0;
+    Object.values(sh).forEach((rows) => {
+      const t = findTable(rows, { name: ['company', 'company name'], active: ['active bank account', 'active'], bank: opt(['bank name', 'bank']), acctName: opt(['account name']), acctNo: opt(['account number', 'account no', 'a/c']), iban: opt(['iban']), swift: opt(['swift']), currency: opt(['currency']), branch: opt(['branch']) }); if (!t) return;
+      t.body.forEach((r) => {
+        const name = String(r[t.idx.name] || '').replace(/\s+/g, ' ').trim(); if (!name) return;
+        const a = String(r[t.idx.active] || '').trim().toUpperCase(), vals = {};
+        BF.forEach(([f]) => { if (t.idx[f] >= 0 && r[t.idx[f]] != null && String(r[t.idx[f]]).trim() !== '') vals[f] = String(r[t.idx[f]]).trim(); });
+        if (!a && !BF.some(([f]) => f !== 'currency' && vals[f])) return;   // nothing filled in yet
+        let b = bankRec(name); if (!b) { b = { id: uid(), name }; state.bankAccts.push(b); }
+        if (a) b.active = /^Y/.test(a) ? 'Yes' : /^N/.test(a) ? 'No' : b.active;
+        Object.assign(b, vals); n++;
+      });
+    });
+    return n;
   }
   function settlementsList(invId, side) {
     return state.bankSettled.filter((s) => s.invId === invId && s.side === side).map((s) => `<span class="small">${dLabel(s.date)} · ${fmt(s.amount, 2)} ${esc(s.ref || '')} <a href="#" data-act="del-settle" data-sid="${s.id}">remove</a></span>`).join('<br>');
@@ -676,14 +943,40 @@
     const gc = Object.keys(sh).find((n) => /group companies/i.test(n));
     let tins = 0, revs = 0;
     if (gc) {
-      const tt = findTable(sh[gc], { co: ['group company'], tin: opt(['tin', 'trn']), rev: opt(['revenue 2025']) });
-      if (tt) tt.body.forEach((r) => { const c = cos.get(ekey(r[tt.idx.co])); if (!c) return; if (tt.idx.tin >= 0 && r[tt.idx.tin]) { c.tin = String(r[tt.idx.tin]); tins++; } if (tt.idx.rev >= 0 && num(r[tt.idx.rev]) != null) { const P = pc(c.id); if (P.a2025 == null) { P.a2025 = num(r[tt.idx.rev]); revs++; } } });
+      const tt = findTable(sh[gc], { co: ['group company'], tin: opt(['tin', 'trn']) });
+      if (tt) tt.body.forEach((r) => { const c = cos.get(ekey(r[tt.idx.co])); if (c && tt.idx.tin >= 0 && r[tt.idx.tin]) { c.tin = String(r[tt.idx.tin]); tins++; } });
     }
     const touched = new Set(rows.map((r) => r.co));
     state.groupCos = [...cos.values()].sort((a, b) => a.name.localeCompare(b.name));
+    revs = readProjection(sh).n;
+    const nv = readVatReg(Object.fromEntries(Object.entries(sh).filter(([n]) => /vat registration/i.test(n)))), nb = readBanks(Object.fromEntries(Object.entries(sh).filter(([n]) => /bank accounts/i.test(n))));
+    if (nv) revs = `${revs}, VAT status for ${nv}`;
+    if (nb) revs = `${revs}, bank details for ${nb}`;
     state.partyMap = state.partyMap.filter((m) => !touched.has(m.co)).concat(rows);
     ui.co = null; save(); render();
-    toast(`Loaded ${rows.length} mapping rows for ${touched.size} companies${tins ? `, ${tins} TINs` : ''}${revs ? `, ${revs} revenue 2025 figures (Projection tab)` : ''}.`);
+    toast(`Loaded ${rows.length} mapping rows for ${touched.size} companies${tins ? `, ${tins} TINs` : ''}${revs ? `, projection figures for ${revs} (Projection tab)` : ''}.`);
+  }
+  // Projection figures: a table with Company / Revenue 2025 / Revenue 2026 / Projected 2027 columns,
+  // or the company blocks of the buyer-seller mapping (company name, then Revenue 2025, Growth 2026, Revenue 2026, Growth 2027, Revenue 2027).
+  function readProjection(sh) {
+    const y = state.plannerSettings.year, got = new Map(), miss = new Set();
+    const put = (name, a, b, t) => { const c = findCompany(name); if (!c) { if (name) miss.add(String(name)); return; } got.set(c.id, { a, b, t }); };
+    Object.values(sh).forEach((rows) => {
+      const t = findTable(rows, { co: ['group company', 'company'], a: opt([`revenue ${y - 2}`, `audit ${y - 2}`]), b: opt([`revenue ${y - 1}`, `audit ${y - 1}`]), t: opt([`projected ${y}`, `revenue ${y}`, `target ${y}`]) });
+      if (t && (t.idx.t >= 0 || t.idx.b >= 0)) { t.body.forEach((r) => { if (r[t.idx.co]) put(r[t.idx.co], num(r[t.idx.a]), num(r[t.idx.b]), num(r[t.idx.t])); }); return; }
+      const lc = (v) => String(v == null ? '' : v).toLowerCase();
+      const hi = rows.findIndex((r) => r.some((v) => lc(v).startsWith(`revenue ${y - 2}`)) && r.some((v) => lc(v).startsWith(`revenue ${y}`))); if (hi < 0) return;
+      const H = rows[hi].map(lc), ia = H.findIndex((v) => v.startsWith(`revenue ${y - 2}`)), ib = H.findIndex((v) => v.startsWith(`revenue ${y - 1}`)), it = H.findIndex((v) => v.startsWith(`revenue ${y}`));
+      rows.forEach((r, k) => { if (k !== hi && typeof r[0] === 'string' && num(r[it]) != null && findCompany(r[0])) put(r[0], num(r[ia]), num(r[ib]), num(r[it])); });
+    });
+    let n = 0;
+    got.forEach((v, id) => { if (v.a == null && v.b == null && v.t == null) return; n++; const P = pc(id); if (v.a != null) P.a2025 = Math.round(v.a); if (v.b != null) P.a2026 = Math.round(v.b); if (v.t != null) P.target = Math.round(v.t); });
+    return { n, miss };
+  }
+  async function importProjection() {
+    const file = await pickFile('.xlsx,.xls'); if (!file) return;
+    const r = readProjection(await readSheets(file));
+    save(); render(); toast(r.n ? `Projection figures loaded for ${r.n} companies.` : 'No projection figures found (looked for Revenue / Projected columns by company).');
   }
   async function importProducts() {
     const file = await pickFile('.xlsx,.xls,.csv'); if (!file) return;
@@ -753,9 +1046,10 @@
 
   // ================================================================ events
   document.addEventListener('click', async (e) => {
-    const t = e.target.closest('[data-tab],[data-act],[data-ui-set]'); if (!t) return;
+    const t = e.target.closest('[data-tab],[data-act],[data-ui-set],[data-theme-set]'); if (!t) return;
     if (t.tagName === 'A') e.preventDefault();
     if (t.dataset.tab) { ui.tab = t.dataset.tab; ui.armed = null; render(); window.scrollTo(0, 0); return; }
+    if (t.dataset.themeSet) { setTheme(t.dataset.themeSet); render(); return; }
     if (t.dataset.uiSet) { t.dataset.uiSet.split('|').forEach((kv) => { const [k, v] = kv.split('='); ui[k] = v; }); render(); return; }
     const act = t.dataset.act, tr = t.closest('tr');
     const inv = tr && tr.dataset.iid ? state.invPlan.find((i) => i.id === tr.dataset.iid) : null;
@@ -763,7 +1057,16 @@
       logout() { const f = document.createElement('form'); f.method = 'post'; f.action = '/logout'; f.innerHTML = `<input type="hidden" name="_csrf" value="${esc(Store.csrf)}">`; document.body.appendChild(f); f.submit(); },
       backup() { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(state)], { type: 'application/json' })); a.download = `einvoicing-planner-backup ${TODAY}.json`; a.click(); },
       async restore() { const f = await pickFile('.json'); if (!f) return; try { state = JSON.parse(await f.text()); fixState(); save(); render(); toast('Backup restored.'); } catch (x) { toast('Not a backup file.'); } },
-      'import-map': importMapping, 'import-products': importProducts, 'import-vat': importVat, 'vat-template': vatTemplate, 'import-bank': importBank,
+      'import-map': importMapping, 'import-proj': importProjection, 'import-vat-reg': importVatReg,
+      async 'import-banks'() { const file = await pickFile('.xlsx,.xls,.csv'); if (!file) return; const n = readBanks(await readSheets(file)); save(); render(); toast(n ? `Bank details loaded for ${n} companies.` : 'No filled-in rows found (needs Company and Active bank account columns).'); },
+      'export-vat-reg'() { exportXlsx('VAT registration', [['VAT registration', ['UAE company', 'VAT registered', 'CT registered', 'Group company', 'Used by (group companies)', 'Invoice allocation', 'Remarks'], vatRows().map((r) => [r.name, YN(r.vat), YN(r.ct), r.group ? 'Yes' : '', r.uses || '', r.vat === 'YES' ? 'Allocated' : 'Not allocated', r.listed ? r.remarks : 'Not in the UAE master data'])]]); },
+      'export-banks'() { const S = { ok: 'Complete', need: 'Details needed', none: 'No active account', ask: 'To confirm' }; exportXlsx('Bank accounts', [['Bank Accounts', ['Company', 'Group company', 'Active bank account (Yes/No)', ...BF.map(([, l]) => l), 'Details status'], bankRows().map((r) => [r.name, r.group ? 'Yes' : '', r.b.active || '', ...BF.map(([f]) => r.b[f] || (f === 'currency' ? 'AED' : '')), S[r.st]])]]); },
+      'export-ageing'() {
+        const cos = new Set(scopeCos().map((c) => c.id));
+        const sheet = (side) => [side === 'R' ? 'Receivables' : 'Payables', ['Company', side === 'R' ? 'Buyer' : 'Supplier', 'Invoice no', 'Channel', 'Date', 'Due', 'Days past due', 'Bucket', 'Balance'],
+          ageingRows(side, ui.asOf, cos).map((r) => [coName(r.inv.co), r.party, r.inv.invNo, r.inv.channel, side === 'R' ? r.inv.date : r.inv.purchaseDate, r.due, Math.max(0, r.od), BUCKETS[r.b][0], r.bal])];
+        exportXlsx(`Ageing ${ui.asOf}`, [sheet('R'), sheet('P')]);
+      }, 'import-products': importProducts, 'import-vat': importVat, 'vat-template': vatTemplate, 'import-bank': importBank,
       'toggle-flags'() { ui.showFlags = !ui.showFlags; render(); },
       'export-map'() {
         const f = flags();
@@ -805,7 +1108,7 @@
       'add-inv'() {
         const el = eligible(ui.invCo, ui.ch), r = planRange(ui.period), d = businessDays(r[0], r[1])[0] || r[0];
         const i = { id: uid(), co: ui.invCo, channel: ui.ch, status: 'suggested', date: d, invNo: '', buyer: el.buyers[0] || '', supplier: el.suppliers[0] || '', productId: '', product: '', qty: null, rate: null, net: 0, creditDays: creditFor(ui.invCo, 'B', el.buyers[0]), purchaseCredit: creditFor(ui.invCo, 'S', el.suppliers[0]), note: '' };
-        state.invPlan.push(priceInvoice(i)); save(); render();
+        state.invPlan.push(priceInvoice(i)); schedule(i); save(); render();
       },
       'export-inv'() {
         const range = periodRange(ui.period), cos = new Set(scopeCos().map((c) => c.id));
@@ -828,11 +1131,15 @@
 
   document.addEventListener('change', (e) => {
     const t = e.target, tr = t.closest('tr'), d = t.dataset;
-    if (d.ui) { ui[d.ui] = t.value; ui.bank = null; render(); return; }
+    if (d.ui) { ui[d.ui] = t.value || (d.ui === 'asOf' ? TODAY : ''); ui.bank = null; render(); return; }
     if (d.bank != null) { ui.bank.lines[+d.bank].ok = t.checked; return; }
     if (d.m) { const m = state.partyMap.find((x) => x.id === tr.dataset.id); m[d.m] = d.m === 'creditDays' ? num(t.value) : t.value.trim(); if (d.m === 'region' && !m.country) m.country = t.value === 'UAE' ? 'UAE' : t.value === 'HK' ? 'Hong Kong' : ''; save(); render(); return; }
     if (d.p) { const p = state.productList.find((x) => x.id === tr.dataset.pid); p[d.p] = d.p === 'rate' ? num(t.value) : t.value; save(); return; }
-    if (d.s) { let v = num(t.value); if (v == null) return; if (d.pct) v = v / 100; state.plannerSettings[d.s] = d.s === 'year' ? Math.round(v) : v; save(); render(); return; }
+    if (d.s) { let v = num(t.value); if (v == null) return; if (d.pct) v = v / 100; state.plannerSettings[d.s] = d.s === 'year' ? Math.round(v) : v; if (d.s === 'leadDays' || d.s === 'cashGap') { state.invPlan.filter((i) => i.status === 'suggested').forEach(schedule); state.groupCos.forEach((c) => respace(c.id)); } save(); render(); return; }
+    if (d.vat) { const nm = t.closest('tr').dataset.vk; let v = vatRec(nm); if (!v) { v = { id: uid(), name: nm, vat: '', ct: '', remarks: 'Added in the app' }; state.vatReg.push(v); } v.vat = t.value; save(); render(); return; }
+    if (d.b) { const nm = t.closest('tr').dataset.bk; let b = bankRec(nm); if (!b) { b = { id: uid(), name: nm }; state.bankAccts.push(b); } b[d.b] = d.b === 'iban' ? t.value.replace(/\s+/g, '').toUpperCase() : t.value.trim(); save(); render(); return; }
+    if (d.mix) { state.plannerSettings.mix[d.mix] = num(t.value) || 0; save(); render(); return; }
+    if (d.cmix) { const P = pc(ui.projCo); P.mix[d.cmix] = num(t.value); save(); render(); return; }
     if (d.avg) { const v = num(t.value); if (v > 0) { state.plannerSettings.avgInvoice[d.avg] = v; save(); } return; }
     if (d.proj) { state.projection27.pct = num(t.value) || 0; save(); render(); return; }
     if (d.pc) { const P = pc(tr.dataset.cid); P[d.pc] = num(t.value); save(); render(); return; }
@@ -842,10 +1149,20 @@
       if (f === 'productId') { const p = state.productList.find((x) => x.id === t.value); inv.productId = t.value; if (p) { inv.product = p.name; inv.unit = p.unit || ''; priceInvoice(inv, +inv.net || 0); } }
       else if (f === 'qty' || f === 'rate' || f === 'net' || f === 'creditDays') { inv[f] = num(t.value); priceInvoice(inv); }
       else { inv[f] = t.value; if (f === 'buyer') inv.creditDays = creditFor(inv.co, 'B', inv.buyer); if (f === 'supplier') { inv.purchaseCredit = creditFor(inv.co, 'S', inv.supplier); priceInvoice(inv); } }
+      if (f === 'purchaseDate') inv.pdManual = true;
+      if (f === 'payBy') inv.payManual = true;
+      if (f === 'date') { inv.pdManual = false; inv.payManual = false; }
+      if (['date', 'purchaseDate', 'creditDays', 'buyer', 'supplier', 'payBy'].includes(f)) { schedule(inv); respace(inv.co); }
       if (f === 'date' && !inRange(inv.date, periodRange(ui.period))) toast('The date is outside the period shown; the invoice moves to its own period.');
       save(); render();
     }
   });
+
+  // ================================================================ appearance (Auto follows the system, like macOS)
+  const theme = () => { try { return localStorage.getItem('planner-theme') || 'auto'; } catch (e) { return 'auto'; } };
+  function setTheme(v) { try { localStorage.setItem('planner-theme', v); } catch (e) { /* private mode */ } applyTheme(); }
+  function applyTheme() { const v = theme(); if (v === 'auto') delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = v; }
+  applyTheme();
 
   // ================================================================ boot
   (async function boot() {
