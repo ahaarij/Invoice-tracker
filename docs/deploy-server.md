@@ -6,12 +6,12 @@ Cloudflare provides HTTPS. Everyone signs in with their own username and passwor
 
 ## What runs where
 
-- **Tracker server** (`server/`, FastAPI): the pages, sign-in, the shared data in `data\tracker.db` (SQLite), and the
-  Tally bridge. Tally is reached from the server at `TALLY_URL` in `.env`, so users' PCs need nothing installed.
-- **Shared data:** each part (companies, targets, invoices, bank, deals, the 2027 allocation, ...) is saved on its own
+- **Tracker server** (`server/`, FastAPI): the pages, sign-in and the shared data in `data\tracker.db` (SQLite).
+  Users' PCs need nothing installed.
+- **Shared data:** each part (companies, mapping, products, projection, invoices, settlements, settings) is saved on its own
   with a version. Open pages pick up other people's saves within 20 seconds. If two people change the same part at the
   same moment, the second save is refused and that person sees the newer version, so nothing is silently overwritten.
-- **Activity log:** sign-ins, saves, Tally postings and user changes, under **Users** (admins).
+- **Activity log:** sign-ins, saves and user changes, under **Users** (admins).
 
 ## Install
 
@@ -26,7 +26,7 @@ Cloudflare provides HTTPS. Everyone signs in with their own username and passwor
    cd C:\invoice-tracker
    powershell -ExecutionPolicy Bypass -File deploy\windows\setup-server.ps1 -Hostname tracker.example.com
    ```
-   It creates `.venv` and `.env` (new `SECRET_KEY`, `TRACKER_HTTPS=1`, `TALLY_URL=http://localhost:9000`), locks `data\`
+   It creates `.venv` and `.env` (new `SECRET_KEY`, `TRACKER_HTTPS=1`), locks `data\`
    and `.env` to Administrators/SYSTEM, registers the scheduled tasks below, starts the tracker, prints the **first admin
    password**, and adds the hostname to the Cloudflare Tunnel (`add-tunnel-route.ps1`, as for fxlog).
 
@@ -44,20 +44,11 @@ Cloudflare provides HTTPS. Everyone signs in with their own username and passwor
 
 ## Moving the data in
 
-- **Tracker data from the Mac:** on the Mac, Setup → **Download backup**. Copy the file to the server privately
+- **Tracker data from the Mac:** on the Mac, **Download backup** at the bottom of the side bar. Copy the file to the server privately
   (USB or a private share, **not GitHub or email**), then on the server:
   ```
   .venv\Scripts\python.exe -m server.cli import-backup C:\path\to\einvoicing-tracker-backup.json --as admin
   ```
-  Or, signed in as admin: Setup → **Restore backup**.
-- **2027 allocation:** 2027 allocation tab → **Load allocation data file…** → `alloc2027-seed.json` (same private copy).
-
-## Tally
-
-Set `TALLY_URL` in `C:\invoice-tracker\.env` to Tally's XML port as seen from the server
-(`http://localhost:9000` if Tally runs on the server, else e.g. `http://192.168.1.20:9000`), then
-`deploy\windows\stop-server.ps1` and `Start-ScheduledTask -TaskName "E-Invoicing Tracker"`.
-In the tracker: Setup → Tally connection → **Test connection**.
 
 ## Updates, backups, restore
 

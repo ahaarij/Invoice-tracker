@@ -45,11 +45,9 @@ if (-not (Test-Path ".env")) {
     @(
         "# E-Invoicing Tracker server settings. Keep this file private; it is git-ignored.",
         "SECRET_KEY=$secret",
-        "TRACKER_HTTPS=1",
-        "# Tally's XML port as seen from this server (TallyPrime: F1 > Settings > Connectivity, port 9000)",
-        "TALLY_URL=http://localhost:9000"
+        "TRACKER_HTTPS=1"
     ) | Set-Content -Encoding ascii .env
-    Write-Host "Created .env (new SECRET_KEY; Tally at http://localhost:9000, change TALLY_URL there if Tally is on another PC)."
+    Write-Host "Created .env (new SECRET_KEY)."
 }
 
 # 3. Lock data\ and .env to Administrators, SYSTEM and this account

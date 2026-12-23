@@ -1,4 +1,4 @@
-"""FastAPI app: logins, the tracker page, its shared data and the Tally bridge.
+"""FastAPI app: logins, the planner page and its shared data.
 Run with `python -m server.cli serve`. Behind Cloudflare Tunnel it listens on 127.0.0.1 only."""
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ from sqlalchemy import delete, func, select
 from starlette.middleware.gzip import GZipMiddleware
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import __version__, auth, config, db, tally
+from . import __version__, auth, config, db
 from .models import AuditLog, StateKey, User, utcnow
 
 log = logging.getLogger("tracker.web")
@@ -325,32 +325,6 @@ async def put_state(request: Request):
             audit(c.s, u.username, "save", ", ".join(sizes))
             c.s.commit()
         return {"ok": True, "versions": out}
-
-
-# --------------------------------------------------------------------------- Tally
-@app.get("/api/tally/ping")
-def tally_ping(request: Request):
-    with Ctx(request) as c:
-        c.login()
-    return tally.ping()
-
-
-@app.post("/api/tally/import")
-async def tally_import(request: Request):
-    auth.check_csrf_header(request)
-    body = await request.json()
-    with Ctx(request) as c:
-        u = c.login()
-        xml = str(body.get("xml", ""))
-        if not tally.allowed(xml):
-            return JSONResponse({"ok": False, "error": "only voucher imports and customer/supplier ledgers are allowed"}, status_code=400)
-        try:
-            raw = tally.send(xml)
-        except Exception as e:
-            audit(c.s, u.username, "tally", f"deal {body.get('deal')} {body.get('side')}: not reachable"); c.s.commit()
-            return {"ok": False, "error": f"Tally not reachable from the server: {e}"}
-        audit(c.s, u.username, "tally", f"posted deal {body.get('deal')} {body.get('side')}"); c.s.commit()
-        return {"ok": True, "raw": raw}
 
 
 # --------------------------------------------------------------------------- app files (last: catch-all)

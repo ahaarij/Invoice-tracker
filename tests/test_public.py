@@ -40,7 +40,6 @@ def test_requires_login(client):
     client.cookies.clear()
     assert client.get("/", follow_redirects=False).status_code == 303
     assert client.get("/api/state").status_code == 401
-    assert client.get("/api/tally/ping").status_code == 401
 
 
 def test_wrong_password(client):
@@ -73,11 +72,8 @@ def test_state_roundtrip_and_conflict(client):
     assert client.put("/api/state", json={"changes": {"bad key!": {"base": 0, "value": 1}}}, headers=h).status_code == 400
 
 
-def test_tally_only_allows_vouchers(client):
-    me = client.get("/api/me").json()
-    r = client.post("/api/tally/import", json={"xml": "<ENVELOPE><HEADER><TALLYREQUEST>Import</TALLYREQUEST></HEADER><BODY>delete everything</BODY></ENVELOPE>"},
-                    headers={"X-CSRF-Token": me["csrf"]})
-    assert r.status_code == 400
+def test_tally_removed(client):
+    assert client.get("/api/tally/ping").status_code == 404
 
 
 def test_users_admin_only(client):

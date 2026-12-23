@@ -46,6 +46,3 @@ def secret_key() -> str:
 def https() -> bool:
     return os.environ.get("TRACKER_HTTPS") == "1"
 
-
-def tally_url() -> str:
-    return os.environ.get("TALLY_URL", "http://localhost:9000")
