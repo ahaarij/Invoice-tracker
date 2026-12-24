@@ -902,7 +902,7 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
     else if (ui.tab === 'vat') { $('#top').innerHTML = topBar('VAT registration'); v.innerHTML = viewVat(); }
     else { $('#top').innerHTML = topBar('Bank accounts'); v.innerHTML = viewBanks(); }
     requestAnimationFrame(() => $$('.rings circle[data-off]').forEach((c) => (c.style.strokeDashoffset = c.dataset.off)));
-    closeFilter(); tableFilters();
+    closeFilter(); tableFilters(); stickHeads();
   }
 
   // ================================================================ column filters on every table (like Excel)
@@ -929,6 +929,15 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
   const tablesOf = (key) => $$('#view table').filter((t) => t.tHead && t.tBodies[0] && t.dataset.fk === key);
   const dataRows = (t) => { const n = headLeaves(t.tHead).length; return [...t.tBodies[0].rows].filter((tr) => !tr.classList.contains('tot') && (rowCells(tr) || []).length === n); };
   const passes = (cells, F, skip) => Object.keys(F).every((c) => +c === skip || F[c].has(cellVal(cells[+c]) || BLANK));
+  // headers with more than one row: each row stays put under the one above it while the table scrolls
+  function stickHeads() {
+    document.querySelectorAll('thead').forEach((th) => {
+      const rows = [...th.rows]; if (rows.length < 2) return;
+      let top = 0;
+      rows.forEach((r) => { [...r.cells].forEach((c) => { c.style.top = top + 'px'; }); const hs = [...r.cells].filter((c) => (c.rowSpan || 1) === 1).map((c) => c.getBoundingClientRect().height); top += hs.length ? Math.min(...hs) : r.getBoundingClientRect().height; });
+    });
+  }
+  window.addEventListener('resize', () => stickHeads());
   function tableFilters() {
     $$('#view table').forEach((t) => {
       if (!t.tHead || !t.tBodies[0] || t.classList.contains('matrix')) return;
@@ -1282,9 +1291,10 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
     const all = allW.map(({ c, L }) => ({ c, L: L.filter(inWeek) })), every = all.flatMap((x) => x.L);
     const nS = every.filter((l) => l.i.status === 'suggested').length;
     const tot = (L, buy) => L.filter((l) => l.buy === buy).reduce((a, l) => a + (+l.amt || 0), 0), cnt = (L, buy) => L.filter((l) => l.buy === buy).length;
+    const BLs = blNeeds(cos, range, ui.week), blNo = new Map(); blPools(range).forEach((b) => b.trades.forEach((t) => blNo.set(t.id, b.no)));
     let h = `<div class="card"><div class="card-head"><div><h2>Invoices, ${periodLabel(ui.period)}</h2><p class="sub">Company by company: every purchase and every sale, from ${dLabel(range[0])}. Each line says who sends the invoice, who gets it, and how much (AED, including VAT). Grey lines are only a plan until confirmed. Product, quantity and rate fill in once the product list is loaded.</p></div>
       <div class="actions"><button class="btn pri" data-act="suggest-all">Make the plan</button><button class="btn ${ui.armed === 'confirm-simple' ? 'pri arm' : ''}" data-act="confirm-simple" ${nS ? '' : 'disabled'}>${I.check}${ui.armed === 'confirm-simple' ? 'Click again to confirm' : 'Confirm all'}</button><button class="btn danger ${ui.armed === 'clear-simple' ? 'arm' : ''}" data-act="clear-simple" ${nS ? '' : 'disabled'}>Clear plan</button><button class="btn" data-act="export-simple" ${every.length ? '' : 'disabled'}>${I.up}Export</button></div></div>
-      <div class="figs simple"><div class="fig"><div class="l">Sales</div><div class="v">${cnt(every, false)}</div><div class="n">AED ${fmt(tot(every, false))}</div></div><div class="fig"><div class="l">Purchases</div><div class="v">${cnt(every, true)}</div><div class="n">AED ${fmt(tot(every, true))}</div></div><div class="fig"><div class="l">Sales target (before VAT)</div><div class="v">${fmtM(cos.reduce((a, c) => a + projFor(c.id, null, ui.period), 0))}</div><div class="n">from the Projection tab</div></div></div></div>`;
+      <div class="figs simple"><div class="fig"><div class="l">Sales</div><div class="v">${cnt(every, false)}</div><div class="n">AED ${fmt(tot(every, false))}</div></div><div class="fig"><div class="l">Purchases</div><div class="v">${cnt(every, true)}</div><div class="n">AED ${fmt(tot(every, true))}</div></div><div class="fig"><div class="l">Sales target (before VAT)</div><div class="v">${fmtM(cos.reduce((a, c) => a + projFor(c.id, null, ui.period), 0))}</div><div class="n">from the Projection tab</div></div><div class="fig"><div class="l">BLs needed</div><div class="v">${fmt(BLs.T.n)}</div><div class="n">for ${fmt(BLs.T.trades)} export trades, cost AED ${fmtM(BLs.T.cost)}</div></div></div></div>`;
     // week by week: what has to be made when
     if (everyW.length) {
       const thisWk = monday(TODAY), wkT = weeks.map(() => 0);
@@ -1327,7 +1337,7 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
         else h += `<div class="tw"><table class="simple"><thead><tr><th>Date</th><th>Type</th><th>Invoice from</th><th></th><th>Invoice to</th><th>Product</th><th class="num">Qty</th><th class="num">Rate</th><th class="num">Amount (AED)</th><th></th></tr></thead><tbody>
           ${L.map((l, k) => `${k === 0 || monday(L[k - 1].d) !== monday(l.d) ? (() => { const W = L.filter((x) => monday(x.d) === monday(l.d)); return `<tr class="grp"><td colspan="10">Week of ${dLabel(monday(l.d))} <span class="muted" style="font-weight:400">· ${W.filter((x) => x.buy).length} purchases, ${W.filter((x) => !x.buy).length} sales</span></td></tr>`; })() : ''}<tr class="${l.i.status === 'suggested' ? 'plan' : ''}" data-iid="${l.i.id}"><td class="small">${dLabel(l.d)}</td><td><span class="badge ${l.buy ? 'b-n' : 'b-acc'}">${l.buy ? 'Purchase' : 'Sale'}</span></td><td><b>${esc(l.from)}</b></td><td class="arrow">→</td><td><b>${esc(l.to)}</b></td>
             <td class="prod">${l.i.productId ? esc(l.i.product) : '<span class="muted">–</span>'}</td><td class="num">${l.i.productId && l.qty != null ? `${fmt(l.qty)} <span class="muted small">${esc(l.i.unit || '')}</span>` : '<span class="muted">–</span>'}</td><td class="num">${l.i.productId && l.rate != null ? fmt(l.rate, 2) : '<span class="muted">–</span>'}</td>
-            <td class="num">${fmt(l.amt)}<span class="kind">${l.buy ? (l.i.costVat ? 'incl. VAT' : 'no VAT') : KIND[l.i.channel]}</span></td><td class="actions"><button class="btn sm danger ${ui.armed === 'del-' + l.i.id ? 'arm' : ''}" data-act="del-inv" title="Delete this invoice (its purchase and its sale)${l.i.status === 'confirmed' ? '; its amount goes back into the plan' : ''}">${ui.armed === 'del-' + l.i.id ? 'Click again' : 'Delete'}</button></td></tr>`).join('')}
+            <td class="num">${fmt(l.amt)}<span class="kind">${l.buy ? (l.i.costVat ? 'incl. VAT' : 'no VAT') : KIND[l.i.channel]}${blNo.has(l.i.id) ? ' · ' + blNo.get(l.i.id) : ''}</span></td><td class="actions"><button class="btn sm danger ${ui.armed === 'del-' + l.i.id ? 'arm' : ''}" data-act="del-inv" title="Delete this invoice (its purchase and its sale)${l.i.status === 'confirmed' ? '; its amount goes back into the plan' : ''}">${ui.armed === 'del-' + l.i.id ? 'Click again' : 'Delete'}</button></td></tr>`).join('')}
           </tbody></table></div>`;
       }
       h += `</div>`;

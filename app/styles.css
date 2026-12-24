@@ -272,7 +272,7 @@ td.neg { color: var(--bad); font-weight: 600; }
 table.banks td input { min-width: 0; }
 
 /* ---- simple invoice list: from → to → amount ---- */
-.figs.simple { grid-template-columns: repeat(3, minmax(0, 1fr)); margin-top: 6px; }
+.figs.simple { grid-template-columns: repeat(4, minmax(0, 1fr)); margin-top: 6px; }
 table.simple td { padding-top: 9px; padding-bottom: 9px; font-size: 13px; }
 table.simple td b { font-weight: 600; }
 table.simple td.arrow { color: var(--ink3); width: 24px; text-align: center; padding-left: 0; padding-right: 0; }

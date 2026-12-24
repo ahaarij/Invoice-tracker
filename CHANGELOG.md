@@ -2,6 +2,12 @@
 
 The version on screen (sidebar, under the app name) is the one in `app/version.js`. Every release is tagged `vX.Y.Z` in git.
 
+## v2.19.0 – 24 Dec 2026
+- Projection: the second header row (Sales / Purchases under VAT invoices, Export (BL) and HK to HK) now stays in place
+  while the table scrolls, like the other headers. Works for every table with a two-row header.
+- Invoice planning, simple list: a "BLs needed" figure (count, export trades, cost) next to Sales and Purchases, and each
+  export line shows the BL it uses (e.g. BL-011).
+
 ## v2.18.0 – 24 Dec 2026
 - Bills of lading: only Export (BL) trades need a BL. HK to HK is a local Hong Kong sale and is no longer counted.
 
