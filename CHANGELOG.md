@@ -2,6 +2,15 @@
 
 The version on screen (sidebar, under the app name) is the one in `app/version.js`. Every release is tagged `vX.Y.Z` in git.
 
+## v2.21.0 – 24 Dec 2026
+- BL chains. "Make the plan" now links planned export trades of up to 3 different group companies (sold within 14 days
+  of each other) into a chain on one BL: the first company buys the goods from its supplier and sells them to the second,
+  the second to the third, and the last exports to its overseas buyer. Same goods and quantity all the way, the price
+  steps up by the margin at each company, sales 2 business days apart, and each purchase is the previous company's sale
+  (same amount, date and due date, no VAT). The BL is needed by the first company's purchase; its cost is what the goods
+  cost that company. Confirmed and hand-made invoices are left as they are, with a BL each. The three numbers can be
+  changed on the BL card. List of BLs and the export show each chain's flow, goods and quantity.
+
 ## v2.20.0 – 24 Dec 2026
 - Bills of lading come first: each BL is dated "needed by" the first purchase invoice on it, and trades are grouped by
   purchase date (still at most 14 days apart). The list and the export show, per trade, when it is bought and sold.

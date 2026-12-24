@@ -11,7 +11,7 @@
   const defaultSettings = () => ({
     year: 2027, vatRate: 0.05, margin: 0.02, saleCredit: 60, purchaseCredit: 60, spread: 0.2,
     avgInvoice: { VAT: 500000, BL: 1500000, HK: 1000000 }, repeat: { UAE: 7, HK: 4 }, weekend: [0, 6],
-    mix: { VAT: 50, BL: 25, HK: 25 }, leadDays: 5, cashGap: 5, hkShare: 0.3, blShare: 3, blDays: 14,
+    mix: { VAT: 50, BL: 25, HK: 25 }, leadDays: 5, cashGap: 5, hkShare: 0.3, blShare: 3, blDays: 14, chainGap: 2,
   });
   const emptyState = () => ({
     // own key names, so data saved by the earlier tracker (companies, invoices, settings, ...) is never overwritten
@@ -465,14 +465,14 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
 
     // ---- Bills of lading
     const BLn = blNeeds(cosL, range, null), PS = state.plannerSettings;
-    const blRule = `Export (BL) trades only (HK to HK needs no BL); up to ${PS.blShare} trades of different group companies per BL, at most ${PS.blDays} days apart; the BL is needed by its first purchase invoice; cost = largest purchase on the BL, AED before VAT`;
+    const blRule = `Export (BL) trades only (HK to HK needs no BL); chains of up to ${PS.blShare} group companies on one BL (same goods and quantity; each sells to the next, the last exports); the BL is needed by the first company's purchase; cost = what the goods cost the first company, AED before VAT`;
     xlTable(B, 'BLs needed', { title: 'Bills of lading needed', sub: `${label}, ${span}  |  ${scope}  |  ${BLn.T.trades} trades need ${BLn.T.n} BLs  |  ${blRule}`, footer: `BLs needed, ${label}`,
-      cols: [12, 13, 40, 70, 9, 20],
-      head: ['BL', 'Needed by', 'Taken out by', 'Used by (company, invoice, bought, sold)', 'Trades', 'Cost (AED)'],
-      align: ['', '', '', '', 'r', 'r'], types: ['', 'd', '', '', 'i', 'm'],
-      rows: BLn.bls.map((b) => [b.no, b.date, coName(b.co), b.trades.map((t) => `${short(coName(t.co))}${t.invNo ? ' ' + t.invNo : ''} bought ${t.purchaseDate || t.date}, sold ${t.date}`).join('; '), b.trades.length, r2(b.cost)]),
-      cellStyle: (c) => (c === 0 ? { b: 1, color: XS.NAVY } : c === 5 ? { b: 1 } : null),
-      total: { label: 'Total', count: 1, sum: [4, 5] } });
+      cols: [12, 13, 40, 90, 40, 12, 9, 20],
+      head: ['BL', 'Needed by', 'Taken out by', 'Flow (company: bought from, sold to)', 'Goods', 'Quantity', 'Trades', 'Cost (AED)'],
+      align: ['', '', '', '', '', 'r', 'r', 'r'], types: ['', 'd', '', '', '', 'i', 'i', 'm'],
+      rows: BLn.bls.map((b) => { const f = b.trades[0]; return [b.no, b.date, coName(b.co), b.trades.map((t) => `${short(coName(t.co))}${t.invNo ? ' ' + t.invNo : ''}: bought ${t.purchaseDate || t.date} from ${short(t.supplier)}, sold ${t.date} to ${short(t.buyer)}`).join('  >  '), f.product || '', f.qty != null && f.qty !== '' ? +f.qty : '', b.trades.length, r2(b.cost)]; }),
+      cellStyle: (c) => (c === 0 ? { b: 1, color: XS.NAVY } : c === 7 ? { b: 1 } : null),
+      total: { label: 'Total', count: 1, sum: [6, 7] } });
     xlTable(B, 'BLs by company', { title: 'Bills of lading by company', sub: `${label}, ${span}  |  ${scope}  |  ${blRule}`, footer: `BLs by company, ${label}`,
       cols: [58, 16, 24, 18, 22],
       head: ['Company', 'Export trades', "On another company's BL", 'BLs it takes out', 'BL cost (AED)'],
@@ -749,27 +749,83 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
     return out;
   }
   // Bills of lading: only Export (BL) invoices need one (HK to HK is a local Hong Kong sale, no BL). A trade's purchase and
-  // sale share its BL, and one BL can back up to blShare export trades of different group companies, dated at most blDays apart. Trades are pooled in date order onto the open BL whose
-  // cost is closest, so the shipment stays near the size of each trade. A BL's cost = its largest purchase, AED before VAT.
+  // sale share its BL. Chains (see buildChains) put up to blShare group companies' trades on one BL: the BL is needed by
+  // the first company's purchase and costs what the goods cost it, AED before VAT. Any other export trade has a BL of its own.
   function blPools(range) {
-    const S = state.plannerSettings, cap = Math.max(1, Math.round(+S.blShare || 1)), win = Math.max(0, +S.blDays || 0);
-    // the BL comes first: it is needed by the purchase invoice, so BLs are dated and grouped by purchase date
     const pd = (i) => i.purchaseDate || i.date;
     const L = state.invPlan.filter((i) => i.channel === 'BL' && inRange(i.date, range))
-      .sort((x, y) => (pd(x) < pd(y) ? -1 : pd(x) > pd(y) ? 1 : String(x.id) < String(y.id) ? -1 : 1));
-    const bls = [];
+      .sort((x, y) => (x.chain && x.chain === y.chain ? (x.chainPos || 0) - (y.chainPos || 0) : pd(x) < pd(y) ? -1 : pd(x) > pd(y) ? 1 : String(x.id) < String(y.id) ? -1 : 1));
+    const bls = [], byChain = new Map();
     L.forEach((i) => {
-      const c = +i.costNet || 0;
-      let best = null, bd = Infinity;
-      for (const b of bls) {
-        if (b.ch !== i.channel || b.trades.length >= cap || b.cos.has(i.co) || daysBetween(b.date, pd(i)) > win) continue;
-        const d = Math.abs(b.cost - c); if (d < bd) { bd = d; best = b; }
-      }
-      if (best) { best.trades.push(i); best.cos.add(i.co); best.cost = Math.max(best.cost, c); }
-      else bls.push({ ch: i.channel, date: pd(i), trades: [i], cos: new Set([i.co]), cost: c });
+      const b = i.chain && byChain.get(i.chain);
+      if (b) { b.trades.push(i); b.cos.add(i.co); return; }
+      const nb = { ch: 'BL', date: pd(i), trades: [i], cos: new Set([i.co]), cost: +i.costNet || 0, chain: i.chain || '' };
+      bls.push(nb); if (i.chain) byChain.set(i.chain, nb);
     });
-    bls.forEach((b, k) => { b.no = 'BL-' + String(k + 1).padStart(3, '0'); b.co = b.trades[0].co; b.conf = b.trades.every((t) => t.status === 'confirmed' || t.manual); });
+    bls.sort((x, y) => (x.date < y.date ? -1 : x.date > y.date ? 1 : 0));
+    bls.forEach((b, k) => {
+      b.trades.sort((x, y) => (x.chainPos || 0) - (y.chainPos || 0));
+      const f = b.trades[0]; b.date = pd(f); b.cost = +f.costNet || 0;
+      b.no = 'BL-' + String(k + 1).padStart(3, '0'); b.co = f.co; b.conf = b.trades.every((t) => t.status === 'confirmed' || t.manual);
+    });
     return bls;
+  }
+  // Chains: planned export trades of up to blShare different group companies, sold at most blDays apart, become one chain on
+  // one BL. The first company buys the goods from its supplier and sells them to the second, the second to the third, and the
+  // last exports to its overseas buyer. Same goods and quantity throughout; the price steps up by the margin at each company;
+  // each sale is chainGap business days after the one before, and each company's purchase is the previous company's sale
+  // (same amount, same date, paid on the day it is due). The three trades keep about the same total.
+  function buildChains(p, cosIds) {
+    const S = state.plannerSettings, cap = Math.round(+S.blShare || 1), win = Math.max(0, +S.blDays || 0);
+    if (cap < 2) return 0;
+    const range = periodRange(p), m = +S.margin || 0, gap = Math.max(1, Math.round(+S.chainGap || 2)), lead = Math.max(0, +S.leadDays || 0);
+    const L = state.invPlan.filter((i) => i.channel === 'BL' && i.status === 'suggested' && !i.manual && !i.chain && cosIds.has(i.co) && inRange(i.date, range))
+      .sort((x, y) => (x.date < y.date ? -1 : x.date > y.date ? 1 : 0));
+    const groups = [];
+    L.forEach((i) => {
+      let best = null, bd = Infinity;
+      for (const g of groups) {
+        if (g.t.length >= cap || g.cos.has(i.co) || daysBetween(g.d, i.date) > win) continue;
+        const d = Math.abs(g.t[0].net - i.net); if (d < bd) { bd = d; best = g; }
+      }
+      if (best) { best.t.push(i); best.cos.add(i.co); } else groups.push({ d: i.date, t: [i], cos: new Set([i.co]) });
+    });
+    const days = saleDays(planRange(p)); if (!days.length) return 0;
+    let made = 0;
+    groups.forEach(({ t: g }) => {
+      if (g.length < 2) return;
+      g.sort((x, y) => x.net - y.net);
+      const n = g.length, f = g.map((_, k) => 1 / Math.pow(1 - m, k)), base = g.reduce((a, x) => a + (+x.net || 0), 0) / f.reduce((a, b) => a + b, 0);
+      let d1 = g.reduce((a, x) => (x.date < a ? x.date : a), g[0].date), dl = bizAdd(rollBiz(d1), gap * (n - 1));
+      if (dl > range[1]) { dl = range[1]; while (!isBiz(dl)) dl = addDays(dl, -1); d1 = bizAdd(dl, -gap * (n - 1)); }
+      d1 = rollBiz(d1); if (d1 < days[0]) return;
+      const dates = g.map((_, k) => bizAdd(d1, gap * k));
+      const A = g[0], prod = state.productList.find((x) => x.id === A.productId), rateA = prod && +prod.rate > 0 ? +prod.rate : null;
+      const qty = rateA ? Math.max(1, Math.round(base / rateA)) : null, id = uid();
+      // the first company's supplier must be outside the chain, or the goods would go round in a circle
+      const inChain = new Set(g.map((x) => ekey(coName(x.co))));
+      if (A.supplier && inChain.has(ekey(A.supplier))) {
+        const alt = eligible(A.co, 'BL').suppliers.filter((x) => !inChain.has(ekey(x)));
+        if (!alt.length) return;
+        A.supplier = pick(alt); A.purchaseCredit = creditFor(A.co, 'S', A.supplier);
+      }
+      g.forEach((t, k) => {
+        Object.assign(t, { chain: id, chainPos: k + 1, chainLen: n, date: dates[k], productId: A.productId, product: A.product, unit: A.unit });
+        if (k < n - 1) { t.buyer = coName(g[k + 1].co); t.creditDays = creditFor(t.co, 'B', t.buyer); }
+        if (k > 0) { t.supplier = coName(g[k - 1].co); t.purchaseCredit = g[k - 1].creditDays; }
+        if (qty) { t.qty = qty; t.rate = r2(rateA * f[k]); t.net = r2(qty * t.rate); } else { t.qty = null; t.rate = null; t.net = Math.round(base * f[k]); }
+        t.vat = 0; t.gross = t.net;
+        if (k === 0) { const srow = t.supplier ? mapRow(t.co, 'S', t.supplier) : null; t.costNet = r2(t.net * (1 - m)); t.costVat = srow && srow.region === 'UAE' ? r2(t.costNet * S.vatRate) : 0; }
+        else { t.costNet = g[k - 1].net; t.costVat = 0; }
+        t.costGross = r2(t.costNet + t.costVat);
+        t.purchaseDate = k === 0 ? bizAdd(dates[0], -lead) : dates[k - 1]; t.pdManual = true; t.payManual = false;
+        schedule(t);
+      });
+      g.forEach((t, k) => { if (k > 0) { t.payBy = g[k - 1].collectBy; t.payManual = true; } });
+      made++;
+    });
+    cosIds.forEach((c) => respace(c));
+    return made;
   }
   function blNeeds(cosL, range, week) {
     const ids = new Set(cosL.map((c) => c.id));
@@ -871,7 +927,7 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
     const net = +inv.net;
     if (prod) { inv.productId = prod.id; inv.product = prod.name; inv.unit = prod.unit || ''; } else if (brow && brow.product && !inv.productId) inv.product = brow.product;
     inv.creditDays = creditFor(inv.co, 'B', inv.buyer); inv.purchaseCredit = creditFor(inv.co, 'S', inv.supplier);
-    inv.pdManual = false; inv.payManual = false;
+    inv.pdManual = false; inv.payManual = false; delete inv.chain; delete inv.chainPos; delete inv.chainLen;
     priceInvoice(inv, net); schedule(inv); respace(inv.co);
   }
   function settledOf(invId, side) { return state.bankSettled.filter((s) => s.invId === invId && s.side === side).reduce((a, s) => a + (+s.amount || 0), 0); }
@@ -1314,10 +1370,11 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
       const B = blNeeds(cos, range, ui.week), S = state.plannerSettings, cn = (id) => short(coName(id));
       if (B.T.n) {
         h += `<div class="card"><div class="card-head"><div><h2>Bills of lading (BL) needed, ${ui.week ? 'week of ' + dLabel(ui.week) : periodLabel(ui.period)}: ${fmt(B.T.n)} BLs, cost AED ${fmtM(B.T.cost)}</h2>
-          <p class="sub">Only Export (BL) trades need a BL; HK to HK is a local Hong Kong sale and needs none. One BL is used for up to ${fmt(S.blShare)} export trades of different group companies, at most ${fmt(S.blDays)} days apart, so ${fmt(B.T.trades)} trades need ${fmt(B.T.n)} BLs. The BL comes first: it is needed by the date of the first purchase invoice on it, and the purchase and sale invoices are made after it. A BL's cost = the largest purchase on it, AED before VAT.</p></div>
+          <p class="sub">Only Export (BL) trades need a BL; HK to HK is a local Hong Kong sale and needs none. Export trades are planned as chains of up to ${fmt(S.blShare)} group companies: the first buys the goods and sells them to the second, the second to the third, and the last exports. Same goods and quantity all the way, so one BL covers the whole chain: ${fmt(B.T.trades)} trades need ${fmt(B.T.n)} BLs. The BL comes first, needed by the first company's purchase; the invoices follow, ${fmt(S.chainGap || 2)} business days apart. A BL's cost = what the goods cost the first company, AED before VAT. Trades not in a chain have a BL each. After changing a number below, press Make the plan.</p></div>
           <div class="row" style="gap:6px"><button class="btn sm ${ui.blOpen === '1' ? 'on' : ''}" data-ui-set="blOpen=${ui.blOpen === '1' ? '' : '1'}">By company</button><button class="btn sm ${ui.blOpen === 'list' ? 'on' : ''}" data-ui-set="blOpen=${ui.blOpen === 'list' ? '' : 'list'}">List of BLs</button></div></div>
-          <div class="row" style="gap:16px;margin:2px 0 12px"><label class="field">Trades on one BL<input type="number" min="1" max="10" step="1" data-s="blShare" value="${esc(S.blShare)}" style="width:70px"></label>
-          <label class="field">Most days apart<input type="number" min="0" step="1" data-s="blDays" value="${esc(S.blDays)}" style="width:70px"></label></div>
+          <div class="row" style="gap:16px;margin:2px 0 12px"><label class="field">Companies in a chain<input type="number" min="1" max="5" step="1" data-s="blShare" value="${esc(S.blShare)}" style="width:70px"></label>
+          <label class="field">Join trades sold within (days)<input type="number" min="0" step="1" data-s="blDays" value="${esc(S.blDays)}" style="width:70px"></label>
+          <label class="field">Business days between sales<input type="number" min="1" step="1" data-s="chainGap" value="${esc(S.chainGap || 2)}" style="width:70px"></label></div>
           <div class="figs"><div class="fig"><div class="l">BLs needed</div><div class="v">${fmt(B.T.n)}</div><div class="n">${fmt(B.T.shared)} of them shared</div></div>
           <div class="fig"><div class="l">Export (BL) trades</div><div class="v">${fmt(B.T.trades)}</div><div class="n">purchases AED ${fmtM(B.T.solo)}</div></div>
           <div class="fig"><div class="l">Total cost</div><div class="v">${fmtM(B.T.cost)}</div><div class="n">AED ${fmt(B.T.cost)}, ${fmtM(B.T.solo - B.T.cost)} less than one BL per trade</div></div></div>
@@ -1325,7 +1382,7 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
             ${B.rows.map((r) => `<tr><td>${esc(r.c.name)}</td><td class="num">${fmt(r.trades)}</td><td class="num">${fmt(r.borrowed)}</td><td class="num"><b>${fmt(r.n)}</b></td><td class="num"><b>${fmt(r.cost)}</b></td></tr>`).join('')}
             <tr class="tot"><td>Total</td><td class="num">${fmt(B.rows.reduce((a, r) => a + r.trades, 0))}</td><td class="num">${fmt(B.rows.reduce((a, r) => a + r.borrowed, 0))}</td><td class="num">${fmt(B.rows.reduce((a, r) => a + r.n, 0))}</td><td class="num">${fmt(B.rows.reduce((a, r) => a + r.cost, 0))}</td></tr></tbody></table></div>` : ''}
           ${ui.blOpen === 'list' ? `<div class="tw" style="margin-top:14px"><table><thead><tr><th>BL</th><th>Needed by</th><th>Taken out by</th><th>Used by</th><th class="num">Trades</th><th class="num">Cost (AED)</th></tr></thead><tbody>
-            ${B.bls.map((b) => `<tr><td><b>${b.no}</b></td><td>${dLabel(b.date)}</td><td>${esc(coName(b.co))}</td><td class="small">${b.trades.map((t) => `${esc(cn(t.co))}${t.invNo ? ' (' + esc(t.invNo) + ')' : ''}, bought ${dLabel(t.purchaseDate || t.date)}, sold ${dLabel(t.date)}`).join('<br>')}</td><td class="num">${b.trades.length}</td><td class="num"><b>${fmt(b.cost)}</b></td></tr>`).join('')}
+            ${B.bls.map((b) => `<tr><td><b>${b.no}</b></td><td>${dLabel(b.date)}</td><td>${esc(coName(b.co))}</td><td class="small">${b.trades.map((t) => `${esc(cn(t.co))}${t.invNo ? ' (' + esc(t.invNo) + ')' : ''}: bought ${dLabel(t.purchaseDate || t.date)} from ${esc(short(t.supplier) || '–')}, sold ${dLabel(t.date)} to ${esc(short(t.buyer))}`).join('<br>')}${b.trades[0].productId ? `<div class="muted">${esc(b.trades[0].product)}${b.trades[0].qty ? `, ${fmt(b.trades[0].qty)} ${esc(b.trades[0].unit || '')}` : ''}</div>` : ''}</td><td class="num">${b.trades.length}</td><td class="num"><b>${fmt(b.cost)}</b></td></tr>`).join('')}
             <tr class="tot"><td colspan="4">Total</td><td class="num">${fmt(B.T.trades)}</td><td class="num">${fmt(B.T.cost)}</td></tr></tbody></table></div>` : ''}</div>`;
       }
     }
@@ -1825,8 +1882,10 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
       'suggest-all'() {
         let n = 0; const why = [];
         scopeCos().forEach((c) => CHS.forEach((ch) => { const r = suggest(c.id, ch, ui.period); n += r.n; if (!r.n && r.why && !/covered|projection/.test(r.why)) why.push(`${short(c.name)}: ${r.why}`); }));
+        const chains = buildChains(ui.period, new Set(scopeCos().map((c) => c.id)));
         save(); render();
-        toast(n ? `${n} invoices planned.` + (why.length ? ` Not planned: ${[...new Set(why)].slice(0, 2).join('; ')}${why.length > 2 ? '…' : ''}` : '') : 'Nothing to plan: targets are covered or missing (see the Projection tab).');
+        if (!n && chains) { toast(`${chains} BL chains made from the planned export trades.`); return; }
+        toast(n ? `${n} invoices planned${chains ? `, ${chains} BL chains made` : ''}.` + (why.length ? ` Not planned: ${[...new Set(why)].slice(0, 2).join('; ')}${why.length > 2 ? '…' : ''}` : '') : 'Nothing to plan: targets are covered or missing (see the Projection tab).');
       },
       'confirm-simple'() { const range = periodRange(ui.period), cos = new Set(scopeCos().map((c) => c.id)); const l = state.invPlan.filter((i) => i.status === 'suggested' && cos.has(i.co) && inRange(i.date, range)); if (!arm('confirm-simple')) return; l.forEach((i) => (i.status = 'confirmed')); save(); render(); toast(`${l.length} invoices confirmed.`); },
       'clear-simple'() { if (!arm('clear-simple')) return; const range = periodRange(ui.period), cos = new Set(scopeCos().map((c) => c.id)); state.invPlan = state.invPlan.filter((i) => !(i.status === 'suggested' && cos.has(i.co) && inRange(i.date, range))); save(); render(); },
@@ -1923,7 +1982,7 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
     if (d.bank != null) { ui.bank.lines[+d.bank].ok = t.checked; return; }
     if (d.m) { const m = state.partyMap.find((x) => x.id === tr.dataset.id); m[d.m] = d.m === 'creditDays' ? num(t.value) : t.value.trim(); if (d.m === 'region' && !m.country) m.country = t.value === 'UAE' ? 'UAE' : t.value === 'HK' ? 'Hong Kong' : ''; save(); render(); return; }
     if (d.p) { const p = state.productList.find((x) => x.id === tr.dataset.pid); p[d.p] = d.p === 'rate' ? num(t.value) : t.value; save(); return; }
-    if (d.s) { let v = num(t.value); if (v == null) return; if (d.pct) v = v / 100; state.plannerSettings[d.s] = d.s === 'year' || d.s === 'blShare' || d.s === 'blDays' ? Math.max(d.s === 'blShare' ? 1 : 0, Math.round(v)) : v; if (d.s === 'leadDays' || d.s === 'cashGap') { state.invPlan.filter((i) => i.status === 'suggested').forEach(schedule); state.groupCos.forEach((c) => respace(c.id)); } save(); render(); return; }
+    if (d.s) { let v = num(t.value); if (v == null) return; if (d.pct) v = v / 100; state.plannerSettings[d.s] = d.s === 'year' || d.s === 'blShare' || d.s === 'blDays' || d.s === 'chainGap' ? Math.max(d.s === 'blDays' ? 0 : 1, Math.round(v)) : v; if (d.s === 'leadDays' || d.s === 'cashGap') { state.invPlan.filter((i) => i.status === 'suggested').forEach(schedule); state.groupCos.forEach((c) => respace(c.id)); } save(); render(); return; }
     if (d.vat) { const nm = t.closest('tr').dataset.vk; let v = vatRec(nm); if (!v) { v = { id: uid(), name: nm, vat: '', ct: '', remarks: 'Added in the app' }; state.vatReg.push(v); } v[d.vat === 'ct' ? 'ct' : 'vat'] = t.value; save(); render(); return; }
     if (d.b) { const nm = t.closest('tr').dataset.bk; let b = bankRec(nm); if (!b) { b = { id: uid(), name: nm }; state.bankAccts.push(b); } b[d.b] = d.b === 'iban' ? t.value.replace(/\s+/g, '').toUpperCase() : t.value.trim(); save(); render(); return; }
     if (d.mix) { state.plannerSettings.mix[d.mix] = num(t.value) || 0; save(); render(); return; }
