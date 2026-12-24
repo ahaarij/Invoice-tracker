@@ -11,7 +11,7 @@
   const defaultSettings = () => ({
     year: 2027, vatRate: 0.05, margin: 0.02, saleCredit: 60, purchaseCredit: 60, spread: 0.2,
     avgInvoice: { VAT: 500000, BL: 1500000, HK: 1000000 }, repeat: { UAE: 7, HK: 4 }, weekend: [0, 6],
-    mix: { VAT: 50, BL: 25, HK: 25 }, leadDays: 5, cashGap: 5, hkShare: 0.3,
+    mix: { VAT: 50, BL: 25, HK: 25 }, leadDays: 5, cashGap: 5, hkShare: 0.3, blShare: 3, blDays: 14,
   });
   const emptyState = () => ({
     // own key names, so data saved by the earlier tracker (companies, invoices, settings, ...) is never overwritten
@@ -464,13 +464,21 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
       total: { label: 'Total, rows shown', count: 3, sum: [11, 12, 13, 17, 18, 19] } });
 
     // ---- Bills of lading
-    const BLn = blNeeds(cosL, range, null);
-    xlTable(B, 'BLs needed', { title: 'Bills of lading needed', sub: `${label}, ${span}  |  ${scope}  |  one BL per Export (BL) and HK to HK invoice, shared by its purchase and sale; cost = purchase, AED before VAT`, footer: `BLs needed, ${label}`,
-      cols: [58, 14, 20, 14, 20, 14, 22],
-      head: ['Company', 'Export (BL)', 'Export cost (AED)', 'HK to HK', 'HK to HK cost (AED)', 'BLs needed', 'Total cost (AED)'],
-      align: ['', 'r', 'r', 'r', 'r', 'r', 'r'], types: ['', 'i', 'm', 'i', 'm', 'i', 'm'],
-      rows: BLn.rows.map((r) => [r.c.name, r.ex, r2(r.exCost), r.hk, r2(r.hkCost), r.n, r2(r.cost)]),
-      cellStyle: (c) => (c === 0 ? { b: 1, color: XS.NAVY } : c >= 5 ? { b: 1 } : null),
+    const BLn = blNeeds(cosL, range, null), PS = state.plannerSettings;
+    const blRule = `up to ${PS.blShare} trades of different group companies per BL, same kind, at most ${PS.blDays} days apart; cost = largest purchase on the BL, AED before VAT`;
+    xlTable(B, 'BLs needed', { title: 'Bills of lading needed', sub: `${label}, ${span}  |  ${scope}  |  ${BLn.T.trades} trades need ${BLn.T.n} BLs  |  ${blRule}`, footer: `BLs needed, ${label}`,
+      cols: [12, 13, 14, 40, 70, 9, 20],
+      head: ['BL', 'Date', 'Kind', 'Taken out by', 'Used by (company, invoice, date)', 'Trades', 'Cost (AED)'],
+      align: ['', '', '', '', '', 'r', 'r'], types: ['', 'd', '', '', '', 'i', 'm'],
+      rows: BLn.bls.map((b) => [b.no, b.date, KIND[b.ch], coName(b.co), b.trades.map((t) => `${short(coName(t.co))}${t.invNo ? ' ' + t.invNo : ''} ${t.date}`).join('; '), b.trades.length, r2(b.cost)]),
+      cellStyle: (c) => (c === 0 ? { b: 1, color: XS.NAVY } : c === 6 ? { b: 1 } : null),
+      total: { label: 'Total', count: 1, sum: [5, 6] } });
+    xlTable(B, 'BLs by company', { title: 'Bills of lading by company', sub: `${label}, ${span}  |  ${scope}  |  ${blRule}`, footer: `BLs by company, ${label}`,
+      cols: [58, 12, 22, 18, 14, 14, 22],
+      head: ['Company', 'Trades', "On another company's BL", 'BLs it takes out', 'Export (BL)', 'HK to HK', 'Cost (AED)'],
+      align: ['', 'r', 'r', 'r', 'r', 'r', 'r'], types: ['', 'i', 'i', 'i', 'i', 'i', 'm'],
+      rows: BLn.rows.map((r) => [r.c.name, r.trades, r.borrowed, r.n, r.ex, r.hk, r2(r.cost)]),
+      cellStyle: (c) => (c === 0 ? { b: 1, color: XS.NAVY } : c === 3 || c === 6 ? { b: 1 } : null),
       total: { label: 'Total', sum: [1, 2, 3, 4, 5, 6] } });
 
     // ---- By week
@@ -742,14 +750,40 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
   }
   // bills of lading: every Export (BL) and HK to HK invoice moves goods on one BL. The purchase and the sale of the same
   // goods share that BL, so each shipment is counted once. Cost = what the goods cost to buy, before VAT.
+  // Bills of lading. One shipment's BL can back up to blShare trades (Export (BL) or HK to HK invoices) of different
+  // group companies, of the same kind, dated at most blDays apart. Trades are pooled in date order onto the open BL whose
+  // cost is closest, so the shipment stays near the size of each trade. A BL's cost = its largest purchase, AED before VAT.
+  function blPools(range) {
+    const S = state.plannerSettings, cap = Math.max(1, Math.round(+S.blShare || 1)), win = Math.max(0, +S.blDays || 0);
+    const L = state.invPlan.filter((i) => (i.channel === 'BL' || i.channel === 'HK') && inRange(i.date, range))
+      .sort((x, y) => (x.date < y.date ? -1 : x.date > y.date ? 1 : String(x.id) < String(y.id) ? -1 : 1));
+    const bls = [];
+    L.forEach((i) => {
+      const c = +i.costNet || 0;
+      let best = null, bd = Infinity;
+      for (const b of bls) {
+        if (b.ch !== i.channel || b.trades.length >= cap || b.cos.has(i.co) || daysBetween(b.date, i.date) > win) continue;
+        const d = Math.abs(b.cost - c); if (d < bd) { bd = d; best = b; }
+      }
+      if (best) { best.trades.push(i); best.cos.add(i.co); best.cost = Math.max(best.cost, c); }
+      else bls.push({ ch: i.channel, date: i.date, trades: [i], cos: new Set([i.co]), cost: c });
+    });
+    bls.forEach((b, k) => { b.no = 'BL-' + String(k + 1).padStart(3, '0'); b.co = b.trades[0].co; b.conf = b.trades.every((t) => t.status === 'confirmed' || t.manual); });
+    return bls;
+  }
   function blNeeds(cosL, range, week) {
+    const ids = new Set(cosL.map((c) => c.id));
+    const bls = blPools(range).filter((b) => (!week || mondayOf(b.date) === week) && b.trades.some((t) => ids.has(t.co)));
     const rows = cosL.map((c) => {
-      const L = state.invPlan.filter((i) => i.co === c.id && (i.channel === 'BL' || i.channel === 'HK') && inRange(i.date, range) && (!week || mondayOf(i.date) === week));
-      const ex = L.filter((i) => i.channel === 'BL'), hk = L.filter((i) => i.channel === 'HK'), cost = (X) => X.reduce((a, i) => a + (+i.costNet || 0), 0);
-      return { c, ex: ex.length, exCost: cost(ex), hk: hk.length, hkCost: cost(hk), n: L.length, cost: cost(L), conf: L.filter((i) => i.status === 'confirmed').length };
-    }).filter((r) => r.n);
-    const T = rows.reduce((t, r) => { ['ex', 'exCost', 'hk', 'hkCost', 'n', 'cost', 'conf'].forEach((k) => (t[k] += r[k])); return t; }, { ex: 0, exCost: 0, hk: 0, hkCost: 0, n: 0, cost: 0, conf: 0 });
-    return { rows, T };
+      const own = bls.filter((b) => b.co === c.id), tr = bls.flatMap((b) => b.trades.filter((t) => t.co === c.id));
+      return { c, trades: tr.length, borrowed: tr.filter((t) => bls.find((b) => b.trades.includes(t)).co !== c.id).length,
+        n: own.length, ex: own.filter((b) => b.ch === 'BL').length, hk: own.filter((b) => b.ch === 'HK').length, cost: own.reduce((a, b) => a + b.cost, 0) };
+    }).filter((r) => r.trades || r.n);
+    const sum = (X) => X.reduce((a, b) => a + b.cost, 0), ex = bls.filter((b) => b.ch === 'BL'), hk = bls.filter((b) => b.ch === 'HK');
+    const T = { n: bls.length, cost: sum(bls), trades: bls.reduce((a, b) => a + b.trades.length, 0), shared: bls.filter((b) => b.trades.length > 1).length,
+      ex: ex.length, exCost: sum(ex), hk: hk.length, hkCost: sum(hk), conf: bls.filter((b) => b.conf).length,
+      solo: bls.reduce((a, b) => a + b.trades.reduce((x, t) => x + (+t.costNet || 0), 0), 0) };
+    return { rows, T, bls };
   }
   // an invoice added or made bigger by hand: the same amount comes off planned invoices later on (same company and
   // channel, picked at random), shrinking one or dropping whole ones, so the plan still adds up to the projection
@@ -1267,18 +1301,23 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
       if (ui.week) h += `<div class="note">Showing <b>week of ${dLabel(ui.week)}</b> only. <a href="#" data-ui-set="week=">Show all weeks</a></div>`;
     }
     {
-      const B = blNeeds(cos, range, ui.week);
+      const B = blNeeds(cos, range, ui.week), S = state.plannerSettings, cn = (id) => short(coName(id));
       if (B.T.n) {
         h += `<div class="card"><div class="card-head"><div><h2>Bills of lading (BL) needed, ${ui.week ? 'week of ' + dLabel(ui.week) : periodLabel(ui.period)}: ${fmt(B.T.n)} BLs, cost AED ${fmtM(B.T.cost)}</h2>
-          <p class="sub">One BL for each Export (BL) and HK to HK invoice. The purchase and the sale of the same goods use the same BL, so it is counted once. Cost = what the goods cost to buy, AED before VAT.</p></div>
-          <button class="btn sm ${ui.blOpen ? 'on' : ''}" data-ui-set="blOpen=${ui.blOpen ? '' : '1'}">${ui.blOpen ? 'Hide companies' : 'By company'}</button></div>
-          <div class="figs"><div class="fig"><div class="l">BLs needed</div><div class="v">${fmt(B.T.n)}</div><div class="n">${fmt(B.T.conf)} confirmed</div></div>
-          <div class="fig"><div class="l">Total cost</div><div class="v">${fmtM(B.T.cost)}</div><div class="n">AED ${fmt(B.T.cost)}</div></div>
+          <p class="sub">${fmt(B.T.trades)} Export (BL) and HK to HK trades. One BL is used for up to ${fmt(S.blShare)} trades of different group companies, of the same kind and at most ${fmt(S.blDays)} days apart, so ${fmt(B.T.trades)} trades need ${fmt(B.T.n)} BLs. A trade's purchase and sale use the same BL. A BL's cost = the largest purchase on it, AED before VAT.</p></div>
+          <div class="row" style="gap:6px"><button class="btn sm ${ui.blOpen === '1' ? 'on' : ''}" data-ui-set="blOpen=${ui.blOpen === '1' ? '' : '1'}">By company</button><button class="btn sm ${ui.blOpen === 'list' ? 'on' : ''}" data-ui-set="blOpen=${ui.blOpen === 'list' ? '' : 'list'}">List of BLs</button></div></div>
+          <div class="row" style="gap:16px;margin:2px 0 12px"><label class="field">Trades on one BL<input type="number" min="1" max="10" step="1" data-s="blShare" value="${esc(S.blShare)}" style="width:70px"></label>
+          <label class="field">Most days apart<input type="number" min="0" step="1" data-s="blDays" value="${esc(S.blDays)}" style="width:70px"></label></div>
+          <div class="figs"><div class="fig"><div class="l">BLs needed</div><div class="v">${fmt(B.T.n)}</div><div class="n">for ${fmt(B.T.trades)} trades, ${fmt(B.T.shared)} BLs shared</div></div>
+          <div class="fig"><div class="l">Total cost</div><div class="v">${fmtM(B.T.cost)}</div><div class="n">AED ${fmt(B.T.cost)}, ${fmtM(B.T.solo - B.T.cost)} less than one BL per trade</div></div>
           <div class="fig"><div class="l">Export (BL)</div><div class="v">${fmt(B.T.ex)}</div><div class="n">cost AED ${fmtM(B.T.exCost)}</div></div>
           <div class="fig"><div class="l">HK to HK</div><div class="v">${fmt(B.T.hk)}</div><div class="n">cost AED ${fmtM(B.T.hkCost)}</div></div></div>
-          ${ui.blOpen || one ? `<div class="tw" style="margin-top:14px"><table><thead><tr><th>Company</th><th class="num">Export (BL)</th><th class="num">Cost (AED)</th><th class="num">HK to HK</th><th class="num">Cost (AED)</th><th class="num">BLs needed</th><th class="num">Total cost (AED)</th></tr></thead><tbody>
-            ${B.rows.map((r) => `<tr><td>${esc(r.c.name)}</td><td class="num">${fmt(r.ex)}</td><td class="num">${fmt(r.exCost)}</td><td class="num">${fmt(r.hk)}</td><td class="num">${fmt(r.hkCost)}</td><td class="num"><b>${fmt(r.n)}</b></td><td class="num"><b>${fmt(r.cost)}</b></td></tr>`).join('')}
-            <tr class="tot"><td>Total</td><td class="num">${fmt(B.T.ex)}</td><td class="num">${fmt(B.T.exCost)}</td><td class="num">${fmt(B.T.hk)}</td><td class="num">${fmt(B.T.hkCost)}</td><td class="num">${fmt(B.T.n)}</td><td class="num">${fmt(B.T.cost)}</td></tr></tbody></table></div>` : ''}</div>`;
+          ${ui.blOpen === '1' || (one && ui.blOpen !== 'list') ? `<div class="tw" style="margin-top:14px"><table><thead><tr><th>Company</th><th class="num">Trades</th><th class="num">On another company's BL</th><th class="num">BLs it takes out</th><th class="num">Export (BL)</th><th class="num">HK to HK</th><th class="num">Cost (AED)</th></tr></thead><tbody>
+            ${B.rows.map((r) => `<tr><td>${esc(r.c.name)}</td><td class="num">${fmt(r.trades)}</td><td class="num">${fmt(r.borrowed)}</td><td class="num"><b>${fmt(r.n)}</b></td><td class="num">${fmt(r.ex)}</td><td class="num">${fmt(r.hk)}</td><td class="num"><b>${fmt(r.cost)}</b></td></tr>`).join('')}
+            <tr class="tot"><td>Total</td><td class="num">${fmt(B.rows.reduce((a, r) => a + r.trades, 0))}</td><td class="num">${fmt(B.rows.reduce((a, r) => a + r.borrowed, 0))}</td><td class="num">${fmt(B.rows.reduce((a, r) => a + r.n, 0))}</td><td class="num">${fmt(B.rows.reduce((a, r) => a + r.ex, 0))}</td><td class="num">${fmt(B.rows.reduce((a, r) => a + r.hk, 0))}</td><td class="num">${fmt(B.rows.reduce((a, r) => a + r.cost, 0))}</td></tr></tbody></table></div>` : ''}
+          ${ui.blOpen === 'list' ? `<div class="tw" style="margin-top:14px"><table><thead><tr><th>BL</th><th>Date</th><th>Kind</th><th>Taken out by</th><th>Used by</th><th class="num">Trades</th><th class="num">Cost (AED)</th></tr></thead><tbody>
+            ${B.bls.map((b) => `<tr><td><b>${b.no}</b></td><td>${dLabel(b.date)}</td><td>${KIND[b.ch]}</td><td>${esc(coName(b.co))}</td><td class="small">${b.trades.map((t) => `${esc(cn(t.co))}${t.invNo ? ' (' + esc(t.invNo) + ')' : ''}, ${dLabel(t.date)}`).join('<br>')}</td><td class="num">${b.trades.length}</td><td class="num"><b>${fmt(b.cost)}</b></td></tr>`).join('')}
+            <tr class="tot"><td colspan="5">Total</td><td class="num">${fmt(B.T.trades)}</td><td class="num">${fmt(B.T.cost)}</td></tr></tbody></table></div>` : ''}</div>`;
       }
     }
     all.forEach(({ c, L }) => {
@@ -1875,7 +1914,7 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
     if (d.bank != null) { ui.bank.lines[+d.bank].ok = t.checked; return; }
     if (d.m) { const m = state.partyMap.find((x) => x.id === tr.dataset.id); m[d.m] = d.m === 'creditDays' ? num(t.value) : t.value.trim(); if (d.m === 'region' && !m.country) m.country = t.value === 'UAE' ? 'UAE' : t.value === 'HK' ? 'Hong Kong' : ''; save(); render(); return; }
     if (d.p) { const p = state.productList.find((x) => x.id === tr.dataset.pid); p[d.p] = d.p === 'rate' ? num(t.value) : t.value; save(); return; }
-    if (d.s) { let v = num(t.value); if (v == null) return; if (d.pct) v = v / 100; state.plannerSettings[d.s] = d.s === 'year' ? Math.round(v) : v; if (d.s === 'leadDays' || d.s === 'cashGap') { state.invPlan.filter((i) => i.status === 'suggested').forEach(schedule); state.groupCos.forEach((c) => respace(c.id)); } save(); render(); return; }
+    if (d.s) { let v = num(t.value); if (v == null) return; if (d.pct) v = v / 100; state.plannerSettings[d.s] = d.s === 'year' || d.s === 'blShare' || d.s === 'blDays' ? Math.max(d.s === 'blShare' ? 1 : 0, Math.round(v)) : v; if (d.s === 'leadDays' || d.s === 'cashGap') { state.invPlan.filter((i) => i.status === 'suggested').forEach(schedule); state.groupCos.forEach((c) => respace(c.id)); } save(); render(); return; }
     if (d.vat) { const nm = t.closest('tr').dataset.vk; let v = vatRec(nm); if (!v) { v = { id: uid(), name: nm, vat: '', ct: '', remarks: 'Added in the app' }; state.vatReg.push(v); } v[d.vat === 'ct' ? 'ct' : 'vat'] = t.value; save(); render(); return; }
     if (d.b) { const nm = t.closest('tr').dataset.bk; let b = bankRec(nm); if (!b) { b = { id: uid(), name: nm }; state.bankAccts.push(b); } b[d.b] = d.b === 'iban' ? t.value.replace(/\s+/g, '').toUpperCase() : t.value.trim(); save(); render(); return; }
     if (d.mix) { state.plannerSettings.mix[d.mix] = num(t.value) || 0; save(); render(); return; }

@@ -2,6 +2,12 @@
 
 The version on screen (sidebar, under the app name) is the one in `app/version.js`. Every release is tagged `vX.Y.Z` in git.
 
+## v2.17.0 – 24 Dec 2026
+- Bills of lading: one BL can now be used for up to 3 trades of different group companies (same kind, Export (BL) or
+  HK to HK, at most 14 days apart), so 3 trades need 1 BL instead of 3. Both numbers can be changed on the card. A BL's
+  cost = the largest purchase on it. New "List of BLs" shows which trades share each BL; the export has a "BLs needed"
+  list and a "BLs by company" tab.
+
 ## v2.16.0 – 23 Dec 2026
 - Invoice planning: "Bills of lading (BL) needed" — how many BLs the period (or chosen week) needs and what they cost.
   One BL per Export (BL) and HK to HK invoice; the purchase and the sale of the same goods share it, so it is counted
