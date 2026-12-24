@@ -1,2 +1,2 @@
 // The planner's version. Bump it for every release, add a line to CHANGELOG.md, and tag the commit vX.Y.Z.
-window.APP_VERSION = '2.17.0';
+window.APP_VERSION = '2.18.0';

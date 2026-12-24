@@ -2,6 +2,9 @@
 
 The version on screen (sidebar, under the app name) is the one in `app/version.js`. Every release is tagged `vX.Y.Z` in git.
 
+## v2.18.0 – 24 Dec 2026
+- Bills of lading: only Export (BL) trades need a BL. HK to HK is a local Hong Kong sale and is no longer counted.
+
 ## v2.17.0 – 24 Dec 2026
 - Bills of lading: one BL can now be used for up to 3 trades of different group companies (same kind, Export (BL) or
   HK to HK, at most 14 days apart), so 3 trades need 1 BL instead of 3. Both numbers can be changed on the card. A BL's
