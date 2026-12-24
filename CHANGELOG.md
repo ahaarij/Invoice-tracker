@@ -2,6 +2,10 @@
 
 The version on screen (sidebar, under the app name) is the one in `app/version.js`. Every release is tagged `vX.Y.Z` in git.
 
+## v2.20.0 – 24 Dec 2026
+- Bills of lading come first: each BL is dated "needed by" the first purchase invoice on it, and trades are grouped by
+  purchase date (still at most 14 days apart). The list and the export show, per trade, when it is bought and sold.
+
 ## v2.19.0 – 24 Dec 2026
 - Projection: the second header row (Sales / Purchases under VAT invoices, Export (BL) and HK to HK) now stays in place
   while the table scrolls, like the other headers. Works for every table with a two-row header.

@@ -465,12 +465,12 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
 
     // ---- Bills of lading
     const BLn = blNeeds(cosL, range, null), PS = state.plannerSettings;
-    const blRule = `Export (BL) trades only (HK to HK needs no BL); up to ${PS.blShare} trades of different group companies per BL, at most ${PS.blDays} days apart; cost = largest purchase on the BL, AED before VAT`;
+    const blRule = `Export (BL) trades only (HK to HK needs no BL); up to ${PS.blShare} trades of different group companies per BL, at most ${PS.blDays} days apart; the BL is needed by its first purchase invoice; cost = largest purchase on the BL, AED before VAT`;
     xlTable(B, 'BLs needed', { title: 'Bills of lading needed', sub: `${label}, ${span}  |  ${scope}  |  ${BLn.T.trades} trades need ${BLn.T.n} BLs  |  ${blRule}`, footer: `BLs needed, ${label}`,
       cols: [12, 13, 40, 70, 9, 20],
-      head: ['BL', 'Date', 'Taken out by', 'Used by (company, invoice, date)', 'Trades', 'Cost (AED)'],
+      head: ['BL', 'Needed by', 'Taken out by', 'Used by (company, invoice, bought, sold)', 'Trades', 'Cost (AED)'],
       align: ['', '', '', '', 'r', 'r'], types: ['', 'd', '', '', 'i', 'm'],
-      rows: BLn.bls.map((b) => [b.no, b.date, coName(b.co), b.trades.map((t) => `${short(coName(t.co))}${t.invNo ? ' ' + t.invNo : ''} ${t.date}`).join('; '), b.trades.length, r2(b.cost)]),
+      rows: BLn.bls.map((b) => [b.no, b.date, coName(b.co), b.trades.map((t) => `${short(coName(t.co))}${t.invNo ? ' ' + t.invNo : ''} bought ${t.purchaseDate || t.date}, sold ${t.date}`).join('; '), b.trades.length, r2(b.cost)]),
       cellStyle: (c) => (c === 0 ? { b: 1, color: XS.NAVY } : c === 5 ? { b: 1 } : null),
       total: { label: 'Total', count: 1, sum: [4, 5] } });
     xlTable(B, 'BLs by company', { title: 'Bills of lading by company', sub: `${label}, ${span}  |  ${scope}  |  ${blRule}`, footer: `BLs by company, ${label}`,
@@ -753,18 +753,20 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
   // cost is closest, so the shipment stays near the size of each trade. A BL's cost = its largest purchase, AED before VAT.
   function blPools(range) {
     const S = state.plannerSettings, cap = Math.max(1, Math.round(+S.blShare || 1)), win = Math.max(0, +S.blDays || 0);
+    // the BL comes first: it is needed by the purchase invoice, so BLs are dated and grouped by purchase date
+    const pd = (i) => i.purchaseDate || i.date;
     const L = state.invPlan.filter((i) => i.channel === 'BL' && inRange(i.date, range))
-      .sort((x, y) => (x.date < y.date ? -1 : x.date > y.date ? 1 : String(x.id) < String(y.id) ? -1 : 1));
+      .sort((x, y) => (pd(x) < pd(y) ? -1 : pd(x) > pd(y) ? 1 : String(x.id) < String(y.id) ? -1 : 1));
     const bls = [];
     L.forEach((i) => {
       const c = +i.costNet || 0;
       let best = null, bd = Infinity;
       for (const b of bls) {
-        if (b.ch !== i.channel || b.trades.length >= cap || b.cos.has(i.co) || daysBetween(b.date, i.date) > win) continue;
+        if (b.ch !== i.channel || b.trades.length >= cap || b.cos.has(i.co) || daysBetween(b.date, pd(i)) > win) continue;
         const d = Math.abs(b.cost - c); if (d < bd) { bd = d; best = b; }
       }
       if (best) { best.trades.push(i); best.cos.add(i.co); best.cost = Math.max(best.cost, c); }
-      else bls.push({ ch: i.channel, date: i.date, trades: [i], cos: new Set([i.co]), cost: c });
+      else bls.push({ ch: i.channel, date: pd(i), trades: [i], cos: new Set([i.co]), cost: c });
     });
     bls.forEach((b, k) => { b.no = 'BL-' + String(k + 1).padStart(3, '0'); b.co = b.trades[0].co; b.conf = b.trades.every((t) => t.status === 'confirmed' || t.manual); });
     return bls;
@@ -1312,7 +1314,7 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
       const B = blNeeds(cos, range, ui.week), S = state.plannerSettings, cn = (id) => short(coName(id));
       if (B.T.n) {
         h += `<div class="card"><div class="card-head"><div><h2>Bills of lading (BL) needed, ${ui.week ? 'week of ' + dLabel(ui.week) : periodLabel(ui.period)}: ${fmt(B.T.n)} BLs, cost AED ${fmtM(B.T.cost)}</h2>
-          <p class="sub">Only Export (BL) trades need a BL; HK to HK is a local Hong Kong sale and needs none. One BL is used for up to ${fmt(S.blShare)} export trades of different group companies, at most ${fmt(S.blDays)} days apart, so ${fmt(B.T.trades)} trades need ${fmt(B.T.n)} BLs. A trade's purchase and sale use the same BL. A BL's cost = the largest purchase on it, AED before VAT.</p></div>
+          <p class="sub">Only Export (BL) trades need a BL; HK to HK is a local Hong Kong sale and needs none. One BL is used for up to ${fmt(S.blShare)} export trades of different group companies, at most ${fmt(S.blDays)} days apart, so ${fmt(B.T.trades)} trades need ${fmt(B.T.n)} BLs. The BL comes first: it is needed by the date of the first purchase invoice on it, and the purchase and sale invoices are made after it. A BL's cost = the largest purchase on it, AED before VAT.</p></div>
           <div class="row" style="gap:6px"><button class="btn sm ${ui.blOpen === '1' ? 'on' : ''}" data-ui-set="blOpen=${ui.blOpen === '1' ? '' : '1'}">By company</button><button class="btn sm ${ui.blOpen === 'list' ? 'on' : ''}" data-ui-set="blOpen=${ui.blOpen === 'list' ? '' : 'list'}">List of BLs</button></div></div>
           <div class="row" style="gap:16px;margin:2px 0 12px"><label class="field">Trades on one BL<input type="number" min="1" max="10" step="1" data-s="blShare" value="${esc(S.blShare)}" style="width:70px"></label>
           <label class="field">Most days apart<input type="number" min="0" step="1" data-s="blDays" value="${esc(S.blDays)}" style="width:70px"></label></div>
@@ -1322,8 +1324,8 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
           ${ui.blOpen === '1' || (one && ui.blOpen !== 'list') ? `<div class="tw" style="margin-top:14px"><table><thead><tr><th>Company</th><th class="num">Export trades</th><th class="num">On another company's BL</th><th class="num">BLs it takes out</th><th class="num">BL cost (AED)</th></tr></thead><tbody>
             ${B.rows.map((r) => `<tr><td>${esc(r.c.name)}</td><td class="num">${fmt(r.trades)}</td><td class="num">${fmt(r.borrowed)}</td><td class="num"><b>${fmt(r.n)}</b></td><td class="num"><b>${fmt(r.cost)}</b></td></tr>`).join('')}
             <tr class="tot"><td>Total</td><td class="num">${fmt(B.rows.reduce((a, r) => a + r.trades, 0))}</td><td class="num">${fmt(B.rows.reduce((a, r) => a + r.borrowed, 0))}</td><td class="num">${fmt(B.rows.reduce((a, r) => a + r.n, 0))}</td><td class="num">${fmt(B.rows.reduce((a, r) => a + r.cost, 0))}</td></tr></tbody></table></div>` : ''}
-          ${ui.blOpen === 'list' ? `<div class="tw" style="margin-top:14px"><table><thead><tr><th>BL</th><th>Date</th><th>Taken out by</th><th>Used by</th><th class="num">Trades</th><th class="num">Cost (AED)</th></tr></thead><tbody>
-            ${B.bls.map((b) => `<tr><td><b>${b.no}</b></td><td>${dLabel(b.date)}</td><td>${esc(coName(b.co))}</td><td class="small">${b.trades.map((t) => `${esc(cn(t.co))}${t.invNo ? ' (' + esc(t.invNo) + ')' : ''}, ${dLabel(t.date)}`).join('<br>')}</td><td class="num">${b.trades.length}</td><td class="num"><b>${fmt(b.cost)}</b></td></tr>`).join('')}
+          ${ui.blOpen === 'list' ? `<div class="tw" style="margin-top:14px"><table><thead><tr><th>BL</th><th>Needed by</th><th>Taken out by</th><th>Used by</th><th class="num">Trades</th><th class="num">Cost (AED)</th></tr></thead><tbody>
+            ${B.bls.map((b) => `<tr><td><b>${b.no}</b></td><td>${dLabel(b.date)}</td><td>${esc(coName(b.co))}</td><td class="small">${b.trades.map((t) => `${esc(cn(t.co))}${t.invNo ? ' (' + esc(t.invNo) + ')' : ''}, bought ${dLabel(t.purchaseDate || t.date)}, sold ${dLabel(t.date)}`).join('<br>')}</td><td class="num">${b.trades.length}</td><td class="num"><b>${fmt(b.cost)}</b></td></tr>`).join('')}
             <tr class="tot"><td colspan="4">Total</td><td class="num">${fmt(B.T.trades)}</td><td class="num">${fmt(B.T.cost)}</td></tr></tbody></table></div>` : ''}</div>`;
       }
     }
