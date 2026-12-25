@@ -35,7 +35,9 @@ function Restart-App {
     Start-ScheduledTask -TaskName "E-Invoicing Tracker"
     return (Healthy)
 }
-. "$PSScriptRoot\notify.ps1"
+# Alerts are optional: a missing or broken notify.ps1 must never stop a deploy.
+if (Test-Path "$PSScriptRoot\notify.ps1") { try { . "$PSScriptRoot\notify.ps1" } catch { } }
+if (-not (Get-Command Send-DeployAlert -ErrorAction SilentlyContinue)) { function Send-DeployAlert([string]$text) { } }
 
 # 1. Anything new? (quiet when not, so the log only shows real events)
 & git fetch -q origin main *> $null
@@ -78,7 +80,7 @@ if ($ok) { $ok = Run $py @("-m", "pytest", "-q", "-p", "no:cacheprovider") }
 
 function Roll-Back($why) {
     Log "ROLLING BACK to $($old.Substring(0,7)): $why"
-    Send-WhatsApp "[E-Invoicing Tracker] Update rolled back on $env:COMPUTERNAME: $why"
+    Send-DeployAlert "[E-Invoicing Tracker] Update rolled back on ${env:COMPUTERNAME}: $why"
     & git reset -q --hard $old
     if ($reqChanged) { Run $py @("-m", "pip", "install", "--quiet", "-r", "requirements-test.txt") | Out-Null }
     Set-Content $skipFile $new
@@ -92,10 +94,10 @@ if (-not $ok) {
 # 5. Go live
 if (Restart-App) {
     Log "update OK, app restarted on $($new.Substring(0,7))"
-    Send-WhatsApp "[E-Invoicing Tracker] Updated $($old.Substring(0,7)) -> $($new.Substring(0,7)) on $env:COMPUTERNAME"
+    Send-DeployAlert "[E-Invoicing Tracker] Updated $($old.Substring(0,7)) -> $($new.Substring(0,7)) on $env:COMPUTERNAME"
     Remove-Item $skipFile -ErrorAction SilentlyContinue
     exit 0
 }
 Roll-Back "the app did not answer after restarting (see data\logs\server.log)"
-if (Restart-App) { Log "app back up on $($old.Substring(0,7))" } else { Log "APP IS DOWN: it did not start on the old version either"; Send-WhatsApp "[E-Invoicing Tracker] APP IS DOWN on $env:COMPUTERNAME" }
+if (Restart-App) { Log "app back up on $($old.Substring(0,7))" } else { Log "APP IS DOWN: it did not start on the old version either"; Send-DeployAlert "[E-Invoicing Tracker] APP IS DOWN on $env:COMPUTERNAME" }
 exit 1
