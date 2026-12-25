@@ -1,5 +1,5 @@
-# Publishes the app through the server's existing Cloudflare Tunnel (the one fxlog and the other
-# example.com apps use), the same way their deploy scripts do:
+# Publishes the app through the server's existing Cloudflare Tunnel (the one the
+# other apps on the server use), the same way their deploy scripts do:
 #   1. add  "- hostname: <Hostname> / service: http://127.0.0.1:<Port>"  to config.yml,
 #      above the catch-all line (a dated backup of config.yml is kept next to it),
 #   2. check the file with "cloudflared tunnel ingress validate" (restores the backup if it fails),
@@ -8,7 +8,7 @@
 # Safe to run again: it does nothing if the hostname is already in config.yml.
 # Run as Administrator (setup-server.ps1 calls it).
 param(
-    [string]$Hostname = "tracker.example.com",
+    [Parameter(Mandatory = $true)][string]$Hostname,   # e.g. tracker.yourdomain.com
     [int]$Port = 8765
 )
 $ErrorActionPreference = "Continue"     # cloudflared writes to stderr; check $LASTEXITCODE instead

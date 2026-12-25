@@ -1,9 +1,9 @@
 # Set up the E-Invoicing Tracker on the Windows server (same scheme as fxlog).
 # Run in PowerShell as Administrator from the project folder:
-#     powershell -ExecutionPolicy Bypass -File deploy\windows\setup-server.ps1 -Hostname tracker.example.com
+#     powershell -ExecutionPolicy Bypass -File deploy\windows\setup-server.ps1 -Hostname tracker.yourdomain.com
 # Safe to run again (after changing these scripts, for example): it never overwrites .env or the database.
 param(
-    [string]$Hostname = "tracker.example.com",   # public address through the Cloudflare Tunnel
+    [Parameter(Mandatory = $true)][string]$Hostname,   # public address through the Cloudflare Tunnel
     [int]$Port = 8765                                # local port the tunnel forwards to (fxlog uses 8000)
 )
 $ErrorActionPreference = "Stop"

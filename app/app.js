@@ -148,10 +148,14 @@
   function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('show'), 4000); }
   const DROP = new Set(['LLC', 'LIMITED', 'LTD', 'CO', 'PVT', 'L', 'C']);
   const FIX = { TRADIN: 'TRADING' };
-  const nkey = (s) => String(s || '').toUpperCase().replace(/&/g, ' AND ').replace(/\(VAT\)/g, ' ').trim().replace(/\s*-\s*D\d?\s*$/, ' ')
-    .replace(/[^A-Z0-9 ]/g, ' ').split(/\s+/).map((t) => FIX[t] || t).join(' ').split(' ').filter((t) => t && !DROP.has(t)).join(' ');
+  // a name's words, upper case, without LLC / Ltd / Co; a plural S is dropped ("Metals" = "Metal")
+  const nwords = (s) => String(s || '').toUpperCase().replace(/&/g, ' AND ').replace(/\(VAT\)/g, ' ').trim().replace(/\s*-\s*D\d?\s*$/, ' ')
+    .replace(/[^A-Z0-9 ]/g, ' ').split(/\s+/).map((t) => FIX[t] || (t.length > 4 && /[^S]S$/.test(t) ? t.slice(0, -1) : t)).join(' ').split(' ').filter((t) => t && !DROP.has(t)).join(' ');
+  // names are compared with spaces ignored, so "Blue Sky" = "Bluesky"
+  const nkey = (s) => nwords(s).replace(/ /g, '');
   // a branch ("X Br of Y") is the same legal entity (same TRN) as Y
-  const ekey = (s) => { const k = nkey(s); const m = k.match(/\bBR OF (.+)$/); return m ? m[1] : k; };
+  const ewords = (s) => { const k = nwords(s); const m = k.match(/\bBR OF (.+)$/); return m ? m[1] : k; };
+  const ekey = (s) => ewords(s).replace(/ /g, '');
   const coById = (id) => state.groupCos.find((c) => c.id === id);
   const coName = (id) => (coById(id) || {}).name || '–';
   const short = (n) => String(n || '').replace(/ General Trading| Trading| LLC| L\.L\.C|-FZ| FZE/g, '').trim();
@@ -503,8 +507,8 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
 
   function findCompany(text) {
     const k = ekey(text); if (!k) return null;
-    const sq = (x) => x.replace(/\bAND\b/g, '').replace(/\s+/g, ''), kq = sq(k);   // "A B C" = "ABC", "& Recycling" = "Recycling"
-    return state.groupCos.find((c) => ekey(c.name) === k) || state.groupCos.find((c) => sq(ekey(c.name)) === kq) || state.groupCos.find((c) => k.length >= 6 && (ekey(c.name).startsWith(k) || k.startsWith(ekey(c.name))));
+    const sq = (x) => x.replace(/\bAND\b/g, '').replace(/\s+/g, ''), kq = sq(ewords(text));   // "A B C" = "ABC", "& Recycling" = "Recycling"
+    return state.groupCos.find((c) => ekey(c.name) === k) || state.groupCos.find((c) => sq(ewords(c.name)) === kq) || state.groupCos.find((c) => k.length >= 6 && (ekey(c.name).startsWith(k) || k.startsWith(ekey(c.name))));
   }
 
   // ================================================================ 1. mapping: checks
@@ -1842,7 +1846,7 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
     for (const rows of Object.values(sh)) { t = findTable(rows, { date: ['date', 'value date', 'transaction date'], desc: opt(['description', 'narration', 'details', 'particulars', 'remarks']), cr: opt(['credit', 'deposit', 'cr']), dr: opt(['debit', 'withdrawal', 'dr']) }); if (t && (t.idx.cr >= 0 || t.idx.dr >= 0)) break; t = null; }
     if (!t) { toast('No Date / Credit / Debit columns found.'); return; }
     const open = reminders().filter((r) => r.inv.co === co && r.balance > 0.5).map((r) => Object.assign({}, r)), used = new Set();
-    const toks = (s) => nkey(s).split(' ').filter((x) => x.length >= 4 && !['GENERAL', 'TRADING', 'INTERNATIONAL', 'GLOBAL'].includes(x));
+    const toks = (s) => nwords(s).split(' ').filter((x) => x.length >= 4 && !['GENERAL', 'TRADING', 'INTERNATIONAL', 'GLOBAL'].includes(x));
     const lines = [];
     t.body.forEach((r) => {
       const date = toISO(r[t.idx.date]); if (!date) return;

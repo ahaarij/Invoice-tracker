@@ -2,6 +2,12 @@
 
 The version on screen (sidebar, under the app name) is the one in `app/version.js`. Every release is tagged `vX.Y.Z` in git.
 
+## v2.21.1 – 25 Dec 2026
+- Name matching ignores spaces and a plural S ("Blue Sky" = "Bluesky", "Metals" = "Metal")
+  instead of using a fixed list of names.
+- Deploy scripts: the hostname must be given (no default). The server's auto-update now
+  follows main if its history was rewritten on GitHub, instead of stopping.
+
 ## v2.21.0 – 24 Dec 2026
 - BL chains. "Make the plan" now links planned export trades of up to 3 different group companies (sold within 14 days
   of each other) into a chain on one BL: the first company buys the goods from its supplier and sells them to the second,

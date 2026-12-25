@@ -60,9 +60,13 @@ Run $py @("-m", "server.cli", "backup", "data\backups\pre-update", "--keep", "20
 
 # 3. Pull and install
 if (-not (Run "git" @("merge", "--ff-only", "-q", "origin/main"))) {
-    Log "not updating: main can't be fast-forwarded (history was rewritten?). Fix by hand: git reset --hard origin/main"
-    Set-Content $skipFile $new
-    exit 1
+    # main's history was rewritten on GitHub; nothing here was edited by hand (checked above), so take it as it is
+    Log "main was rewritten on GitHub: moving to it"
+    if (-not (Run "git" @("reset", "-q", "--hard", "origin/main"))) {
+        Log "not updating: couldn't move to the rewritten main. Fix by hand: git reset --hard origin/main"
+        Set-Content $skipFile $new
+        exit 1
+    }
 }
 & git diff --quiet $old $new -- requirements.txt requirements-test.txt
 $reqChanged = ($LASTEXITCODE -ne 0)
