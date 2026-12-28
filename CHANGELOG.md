@@ -2,6 +2,27 @@
 
 The version on screen (sidebar, under the app name) is the one in `app/version.js`. Every release is tagged `vX.Y.Z` in git.
 
+## v2.22.0 – 28 Dec 2026
+- Group trades have both sides. When a planned invoice buys from another group company (A buys from Caps Lock), Caps
+  Lock's sale to A is planned too, with Caps Lock's own purchase from an outside supplier; when one sells to a group
+  company, that company's purchase and onward sale are planned. The added invoice follows the original (same goods,
+  quantity, amount, VAT and date; A pays on the day Caps Lock collects) and counts towards Caps Lock's projection: its
+  other planned invoices shrink to make room, and when the original is deleted or changed the linked side goes and its
+  amount goes back into the plan. It is marked "Group side of …" and can only be changed through the original.
+- Flow diagram (Invoice planning): every trade drawn end to end, from the outside supplier through each group company to
+  the final buyer, one card per invoice (date, goods, quantity × rate, net, VAT, total, due date, BL), what each company
+  keeps, filters for group trades or all trades, and search by company, product, invoice or BL.
+- Zero-rated companies (Projection tab, VAT on sales): no VAT invoices, all sales to Export and HK to HK, 0% VAT on every
+  sale, no input VAT for those buying from them; planned even when not VAT registered (exception from registration for
+  companies with only zero-rated supplies). Companies that sell services: no goods or quantities, and their exports
+  ("Export of services") need no BL and are not put in chains.
+- BL chains of up to 5 group companies (was 3; any number from 1 to 10 on the BL card). New setting "Goods come in
+  from": outside the UAE (default) has the first company import the goods from an HK or overseas supplier, and the last
+  send them out the same way (from HK: to an HK buyer; from overseas: exported to an overseas buyer); or a UAE supplier,
+  as before. Saved plans switch to 5 and outside once; press Make the plan to re-plan the chains.
+- After BL chains (which even out the amounts of the trades they join) "Make the plan" brings each company back to its
+  projection. A chain that lost a trade is repaired instead of pointing at a company with no matching invoice.
+
 ## v2.21.1 – 25 Dec 2026
 - Name matching ignores spaces and a plural S ("Blue Sky" = "Bluesky", "Metals" = "Metal")
   instead of using a fixed list of names.

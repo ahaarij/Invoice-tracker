@@ -335,3 +335,29 @@ th.grp .fbtn { display: none; }
 .fpop .fp-b .sp { flex: 1; }
 tr[hidden] { display: none; }
 th small.thnote { display: block; font-weight: 400; font-size: 10.5px; color: var(--ink3); }
+
+/* ---- flow diagram (Invoice planning) ---- */
+.flows { display: grid; gap: 12px; margin-top: 14px; }
+.fl { border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px 10px; }
+.fl-h { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; margin-bottom: 10px; }
+.fl-h .r { margin-left: auto; color: var(--ink2); font-variant-numeric: tabular-nums; }
+.fl-h .r b { color: var(--good); }
+.flow { display: flex; align-items: center; overflow-x: auto; padding-bottom: 6px; }
+.fn { flex: none; width: 142px; border-radius: 10px; padding: 9px 11px; background: var(--fill2); border: 1px solid var(--line2); }
+.fn.grp { background: var(--accent2); border-color: transparent; }
+.fn.dim { opacity: .75; }
+.fn-k { font-size: 10px; text-transform: uppercase; letter-spacing: .05em; color: var(--ink3); font-weight: 600; }
+.fn-n { font-weight: 600; margin-top: 2px; line-height: 1.25; overflow-wrap: anywhere; }
+.fn-m { font-size: 11.5px; color: var(--good); margin-top: 4px; font-variant-numeric: tabular-nums; }
+.fe { --c: var(--ink3); flex: none; width: 222px; position: relative; padding: 0 16px 0 10px; }
+.fe::before { content: ''; position: absolute; left: 0; right: 6px; top: 50%; height: 2px; margin-top: -1px; background: var(--c); }
+.fe::after { content: ''; position: absolute; right: 0; top: 50%; margin-top: -5px; border-left: 9px solid var(--c); border-top: 5px solid transparent; border-bottom: 5px solid transparent; }
+.fe.VAT { --c: var(--ring-vat); } .fe.BL { --c: var(--ring-bl); } .fe.HK { --c: var(--ring-hk); }
+.fe-card { position: relative; background: var(--card); border: 1px solid var(--line); border-top: 3px solid var(--c); border-radius: 9px; padding: 7px 9px 8px; font-size: 11.5px; }
+.fe-top { display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-bottom: 4px; }
+.fe-top .badge { font-size: 10px; padding: 1px 6px; }
+.fe-row { display: flex; justify-content: space-between; gap: 10px; line-height: 1.55; }
+.fe-row span { color: var(--ink2); white-space: nowrap; }
+.fe-row b { font-weight: 500; text-align: right; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.fe-row b b { font-weight: 650; }
+.fe-row b .muted { font-weight: 400; }
