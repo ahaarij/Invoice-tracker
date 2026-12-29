@@ -404,8 +404,8 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
     const lines = [];
     state.invPlan.forEach((i) => {
       if (!cos.has(i.co)) return;
-      if (i.supplier && i.purchaseDate && inRange(i.purchaseDate, range)) lines.push({ i, d: i.purchaseDate, buy: true, from: i.supplier, to: coName(i.co), rate: i.rate != null && i.rate !== '' ? r2(i.rate * (1 - marginOf(i.co))) : null, net: +i.costNet || 0, vat: +i.costVat || 0, amt: +i.costGross || 0, basis: i.costVat ? 'Purchase incl. VAT' : 'Purchase, no VAT' });
-      if (inRange(i.date, range)) lines.push({ i, d: i.date, buy: false, from: coName(i.co), to: i.buyer, rate: i.rate, net: +i.net || 0, vat: +i.vat || 0, amt: +i.gross || 0, basis: kindOf(i) });
+      if (i.supplier && i.purchaseDate && inRange(i.purchaseDate, range)) lines.push({ i, d: i.purchaseDate, buy: true, from: i.supplier, to: coName(i.co), rate: i.rate != null && i.rate !== '' ? r2(i.rate * (1 - marginOf(i.co))) : null, net: +i.costNet || 0, vat: +i.costVat || 0, amt: +i.costGross || 0, basis: buyTaxOf(i), trade: i.costVat ? 'Purchase incl. VAT' : 'Purchase, no VAT' });
+      if (inRange(i.date, range)) lines.push({ i, d: i.date, buy: false, from: coName(i.co), to: i.buyer, rate: i.rate, net: +i.net || 0, vat: +i.vat || 0, amt: +i.gross || 0, basis: taxOf(i), trade: kindOf(i) });
     });
     lines.sort((a, b) => coName(a.i.co).localeCompare(coName(b.i.co)) || a.d.localeCompare(b.d) || (a.buy === b.buy ? 0 : a.buy ? -1 : 1));
     const sales = state.invPlan.filter((i) => cos.has(i.co) && inRange(i.date, range)).sort((a, b) => coName(a.co).localeCompare(coName(b.co)) || a.date.localeCompare(b.date));
@@ -452,23 +452,23 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
     const wk = (d) => addDays(d, -((new Date(d + 'T00:00:00Z').getUTCDay() + 6) % 7));
     let prevCo = null;
     xlTable(B, 'Invoices', { title: 'Invoices', sub: `${label}, ${span}  |  ${scope}  |  purchases and sales, as they are to be raised`, footer: `Invoices, ${label}`, freezeCol: 0,
-      cols: [13, 13, 44, 11, 44, 44, 40, 11, 8, 15, 17, 15, 18, 18, 12, 14],
-      head: ['Week of', 'Date', 'Company', 'Type', 'Invoice from', 'Invoice to', 'Product', 'Qty', 'Unit', 'Rate (AED)', 'Before VAT (AED)', 'VAT (AED)', 'Amount (AED)', 'Kind', 'Status', 'Invoice no'],
-      align: ['c', 'c', '', 'c', '', '', '', 'r', 'c', 'r', 'r', 'r', 'r', '', 'c', ''],
-      types: ['d', 'd', '', 'c', '', '', '', 'i', 'c', 'm', 'm', 'm', 'm', '', 'c', ''],
-      rows: lines.map((l) => [wk(l.d), l.d, coName(l.i.co), l.buy ? 'Purchase' : 'Sale', l.from, l.to, l.i.product || '', l.i.productId && l.i.qty != null ? +l.i.qty : '', l.i.productId ? l.i.unit || '' : '', l.i.productId && l.rate != null ? +l.rate : '', r2(l.net), r2(l.vat), r2(l.amt), l.basis, status(l.i), l.buy ? '' : l.i.invNo || '']),
+      cols: [13, 13, 44, 11, 44, 44, 40, 11, 8, 15, 17, 15, 18, 15, 12, 14, 20],
+      head: ['Week of', 'Date', 'Company', 'Type', 'Invoice from', 'Invoice to', 'Product', 'Qty', 'Unit', 'Rate (AED)', 'Before VAT (AED)', 'VAT (AED)', 'Amount (AED)', 'Kind', 'Status', 'Invoice no', 'Trade'],
+      align: ['c', 'c', '', 'c', '', '', '', 'r', 'c', 'r', 'r', 'r', 'r', '', 'c', '', ''],
+      types: ['d', 'd', '', 'c', '', '', '', 'i', 'c', 'm', 'm', 'm', 'm', '', 'c', '', ''],
+      rows: lines.map((l) => [wk(l.d), l.d, coName(l.i.co), l.buy ? 'Purchase' : 'Sale', l.from, l.to, l.i.product || '', l.i.productId && l.i.qty != null ? +l.i.qty : '', l.i.productId ? l.i.unit || '' : '', l.i.productId && l.rate != null ? +l.rate : '', r2(l.net), r2(l.vat), r2(l.amt), l.basis, status(l.i), l.buy ? '' : l.i.invNo || '', l.trade]),
       rowStyle: (k, r) => { const top = prevCo !== null && prevCo !== r[2] ? { top: ['thin', XS.NAVY] } : null; prevCo = r[2]; return top; },
-      cellStyle: (c, v) => (c === 3 ? (v === 'Sale' ? { b: 1, color: XS.NAVY } : { color: XS.MUTED }) : c === 14 ? st(v) : c === 12 ? { b: 1 } : c === 2 ? { color: XS.NAVY } : c === 7 || c === 8 || c === 13 ? { color: XS.MUTED } : null),
+      cellStyle: (c, v) => (c === 3 ? (v === 'Sale' ? { b: 1, color: XS.NAVY } : { color: XS.MUTED }) : c === 14 ? st(v) : c === 12 ? { b: 1 } : c === 2 ? { color: XS.NAVY } : c === 7 || c === 8 || c === 16 ? { color: XS.MUTED } : null),
       total: { label: 'Total, rows shown', count: 3, sum: [10, 11, 12] } });
 
     // ---- Invoice detail: one row per invoice with both sides, credit and cash dates
     xlTable(B, 'Invoice detail', { title: 'Invoice detail', sub: `${label}, ${span}  |  ${scope}  |  one row per invoice: sale, its purchase, collection and payment dates`, footer: `Invoice detail, ${label}`, freezeCol: 1,
-      cols: [12, 44, 13, 16, 13, 44, 44, 40, 8, 11, 15, 17, 15, 17, 10, 13, 13, 17, 15, 17, 13],
-      head: ['Status', 'Company', 'Kind', 'Invoice no', 'Sale date', 'Buyer', 'Supplier', 'Product', 'Unit', 'Qty', 'Rate (AED)', 'Sale before VAT', 'Sale VAT', 'Sale amount', 'Credit days', 'Collect by', 'Purchase date', 'Purchase before VAT', 'Purchase VAT', 'Purchase amount', 'Pay by'],
-      align: ['c', '', '', '', 'c', '', '', '', 'c', 'r', 'r', 'r', 'r', 'r', 'r', 'c', 'c', 'r', 'r', 'r', 'c'],
-      types: ['c', '', '', '', 'd', '', '', '', 'c', 'i', 'm', 'm', 'm', 'm', 'i', 'd', 'd', 'm', 'm', 'm', 'd'],
-      rows: sales.map((i) => [status(i), coName(i.co), kindOf(i), i.invNo || '', i.date, i.buyer, i.supplier || '', i.product || '', i.productId ? i.unit || '' : '', i.productId && i.qty != null ? +i.qty : '', i.productId && i.rate != null && i.rate !== '' ? +i.rate : '', r2(+i.net || 0), r2(+i.vat || 0), r2(+i.gross || 0), +i.creditDays || '', i.collectBy || '', i.purchaseDate || '', r2(+i.costNet || 0), r2(+i.costVat || 0), r2(+i.costGross || 0), i.payBy || '']),
-      cellStyle: (c, v) => (c === 0 ? st(v) : c === 1 ? { color: XS.NAVY } : c === 13 || c === 19 ? { b: 1 } : c === 2 || c === 8 ? { color: XS.MUTED } : null),
+      cols: [12, 44, 13, 16, 13, 44, 44, 40, 8, 11, 15, 17, 15, 17, 10, 13, 13, 17, 15, 17, 13, 13, 20],
+      head: ['Status', 'Company', 'Kind', 'Invoice no', 'Sale date', 'Buyer', 'Supplier', 'Product', 'Unit', 'Qty', 'Rate (AED)', 'Sale before VAT', 'Sale VAT', 'Sale amount', 'Credit days', 'Collect by', 'Purchase date', 'Purchase before VAT', 'Purchase VAT', 'Purchase amount', 'Pay by', 'Purchase kind', 'Trade'],
+      align: ['c', '', '', '', 'c', '', '', '', 'c', 'r', 'r', 'r', 'r', 'r', 'r', 'c', 'c', 'r', 'r', 'r', 'c', '', ''],
+      types: ['c', '', '', '', 'd', '', '', '', 'c', 'i', 'm', 'm', 'm', 'm', 'i', 'd', 'd', 'm', 'm', 'm', 'd', '', ''],
+      rows: sales.map((i) => [status(i), coName(i.co), taxOf(i), i.invNo || '', i.date, i.buyer, i.supplier || '', i.product || '', i.productId ? i.unit || '' : '', i.productId && i.qty != null ? +i.qty : '', i.productId && i.rate != null && i.rate !== '' ? +i.rate : '', r2(+i.net || 0), r2(+i.vat || 0), r2(+i.gross || 0), +i.creditDays || '', i.collectBy || '', i.purchaseDate || '', r2(+i.costNet || 0), r2(+i.costVat || 0), r2(+i.costGross || 0), i.payBy || '', i.supplier ? buyTaxOf(i) : '', kindOf(i)]),
+      cellStyle: (c, v) => (c === 0 ? st(v) : c === 1 ? { color: XS.NAVY } : c === 13 || c === 19 ? { b: 1 } : c === 8 || c === 22 ? { color: XS.MUTED } : null),
       total: { label: 'Total, rows shown', count: 3, sum: [11, 12, 13, 17, 18, 19] } });
 
     // ---- Bills of lading
@@ -614,11 +614,15 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
   // planned even when the UAE master data says it is not VAT registered.
   // A services company sells services, not goods: its invoices carry no product or quantity, and its exports are
   // exports of services, which need no bill of lading and are never put in a BL chain.
-  const zeroRated = (coId) => pcRead(coId).zr === true;
+  const zeroRated = (coId) => pcRead(coId).zr === true || pcRead(coId).svc === true;   // services are exported: zero-rated
   const services = (coId) => pcRead(coId).svc === true;
   const allocOk = (coId) => !state.vatReg.length || vatOk(coName(coId)) || zeroRated(coId);
   const zrParty = (party) => { const c = party && state.groupCos.find((x) => ekey(x.name) === ekey(party)); return !!(c && zeroRated(c.id)); };
-  const kindOf = (i) => (i.channel === 'BL' && services(i.co) ? 'Export of services' : ({ VAT: 'VAT invoice', BL: 'Export (BL)', HK: 'HK to HK' })[i.channel]);
+  // VAT treatment of a sale: VAT (5%), Zero rated (services, or a zero-rated company's VAT sale) or Out of scope (HK to HK and
+  // Export (BL): the goods never come into the UAE)
+  const taxOf = (i) => (services(i.co) ? 'Zero rated' : i.channel === 'VAT' ? (+i.vat ? 'VAT' : 'Zero rated') : 'Out of scope');
+  const buyTaxOf = (i) => (+i.costVat ? 'VAT' : zrParty(i.supplier) ? 'Zero rated' : 'Out of scope');
+  const kindOf = (i) => (services(i.co) ? (i.channel === 'VAT' ? 'Services, UAE buyer' : 'Export of services') : ({ VAT: 'VAT invoice', BL: 'Export (BL)', HK: 'HK to HK' })[i.channel]);
   const vatPct = (coId) => { if (zeroRated(coId) || (state.vatReg.length && !vatOk(coName(coId)))) return 0; const v = num(pcRead(coId).vatPct); return v != null && v >= 0 && v <= 1 ? v : 0.125; };
   const qShape = (coId, q) => { const t = QS.reduce((a, x) => a + Math.max(0, vat26(coId, x) || 0), 0); return t > 0 ? Math.max(0, vat26(coId, q) || 0) / t : 0.25; };
   const vat27 = (coId, q) => rev27(coId) * vatPct(coId) * qShape(coId, q);
@@ -1475,7 +1479,7 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
         <td><input type="number" step="0.1" data-g27="1" value="${g == null ? '' : r2(g * 100)}" style="width:80px;min-width:70px" title="%"></td><td class="num sell g-tot"><b>${fmt(r27)}</b></td><td class="num buy g-tot"><b>${fmt(all * m)}</b></td>
         <td class="num">${zeroRated(c.id) ? '<span class="small muted">Zero-rated</span>' : state.vatReg.length && !vatOk(c.name) ? '<span class="small muted">Not VAT registered</span>' : `<input type="number" step="0.1" min="0" max="100" data-vatpct="1" value="${r2(vatPct(c.id) * 100)}" style="width:64px;min-width:56px" aria-label="VAT % for ${esc(c.name)}">`}</td>
         <td class="num"><input type="number" step="0.1" min="0" max="100" data-hk="1" value="${r2(hk * 100)}" style="width:64px;min-width:56px" aria-label="HK to HK % for ${esc(c.name)}"><div class="small muted">BL ${r2((1 - hk) * 100)}%</div></td>
-        <td><select data-zr="1" aria-label="VAT on sales for ${esc(c.name)}" style="display:block;width:140px;min-width:0"><option value="std" ${zeroRated(c.id) ? '' : 'selected'}>Standard (5%)</option><option value="zero" ${zeroRated(c.id) ? 'selected' : ''}>Zero-rated (0%)</option></select>
+        <td><select data-zr="1" aria-label="VAT on sales for ${esc(c.name)}" style="display:block;width:140px;min-width:0" ${services(c.id) ? 'disabled title="Services are exported, so always zero-rated"' : ''}><option value="std" ${zeroRated(c.id) ? '' : 'selected'}>Standard (5%)</option><option value="zero" ${zeroRated(c.id) ? 'selected' : ''}>Zero-rated (0%)</option></select>
           <select data-svc="1" aria-label="Sells goods or services: ${esc(c.name)}" style="display:block;width:140px;min-width:0;margin-top:4px"><option value="goods" ${services(c.id) ? '' : 'selected'}>Sells goods</option><option value="svc" ${services(c.id) ? 'selected' : ''}>Sells services</option></select></td>
         ${vals.slice(3).map((v, k) => `<td class="num ${k % 2 ? 'buy' : 'sell'}">${fmt(v)}</td>`).join('')}</tr>`;
     });
@@ -1706,9 +1710,9 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
     const card = (q) => {
       const f = q[0], z = q[q.length - 1], pr = f.qty ? r2((+f.costNet || 0) / +f.qty) : null;
       const goods = (i) => (i.product && i.product !== f.product ? row('Goods', esc(i.product)) : '');   // the trade's goods are in its heading
-      const buyEdge = edge(f.costVat ? 'VAT' : 'BUY', 1, 'Purchase', f.costVat ? 'VAT invoice' : 'no VAT', f, f.costGross,
+      const buyEdge = edge(f.costVat ? 'VAT' : 'BUY', 1, 'Purchase', f.costVat ? 'VAT invoice' : buyTaxOf(f).toLowerCase(), f, f.costGross,
         row('Date', dLabel(f.purchaseDate)) + goods(f) + qtyRate(f, pr) + (f.costVat ? row('Net', fmt(f.costNet, 2)) + row('VAT 5%', fmt(f.costVat, 2)) : '') + row('Paid by', `${dLabel(f.payBy)} <span class="muted">· ${fmt(f.purchaseCredit)} d</span>`));
-      const sale = (i, k) => edge(i.channel, k + 2, 'Sale', `${kindOf(i)}${i.channel === 'VAT' && !i.vat ? ', zero-rated' : ''}`, i, i.gross,
+      const sale = (i, k) => edge(i.channel, k + 2, 'Sale', `${kindOf(i)} · ${taxOf(i).toLowerCase()}`, i, i.gross,
         row('Date', dLabel(i.date)) + (i.invNo ? row('Invoice', esc(i.invNo)) : '') + goods(i) + qtyRate(i, i.rate) + (i.vat ? row('Net', fmt(i.net, 2)) + row('VAT 5%', fmt(i.vat, 2)) : '')
         + row('Collected by', `${dLabel(i.collectBy)} <span class="muted">· ${fmt(i.creditDays)} d</span>`) + (blNo.has(i.id) ? row('Bill of lading', blNo.get(i.id)) : ''));
       const keep = (i) => {

@@ -2,6 +2,14 @@
 
 The version on screen (sidebar, under the app name) is the one in `app/version.js`. Every release is tagged `vX.Y.Z` in git.
 
+## v2.26.0 – 29 Dec 2026
+- Every invoice is one of three kinds in the Excel invoice book: VAT (5%), Zero rated, or Out of scope (HK to HK and
+  Export (BL): the goods never come into the UAE). Purchases too: VAT, Zero rated (bought from a zero-rated group
+  company) or Out of scope. The old kind (VAT invoice, Export (BL), HK to HK, Export of services) moved to a new last
+  column, Trade; Invoice detail also has the purchase's kind. The flow diagram shows the kind on every invoice card.
+- A company that sells services is always zero-rated (Projection tab: its VAT on sales is fixed at Zero-rated). Its
+  sales to UAE group companies show as "Services, UAE buyer".
+
 ## v2.25.0 – 29 Dec 2026
 - BL chains earn per unit, rising along the chain: the first company keeps AED 85 per unit, each next one 5 more (90,
   95, 100, 105). Both numbers can be changed on the Bills of lading card (press Make the plan after). The first company
