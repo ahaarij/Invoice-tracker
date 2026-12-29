@@ -2,6 +2,21 @@
 
 The version on screen (sidebar, under the app name) is the one in `app/version.js`. Every release is tagged `vX.Y.Z` in git.
 
+## v2.29.0 – 29 Dec 2026
+- Product list: "Load products" (Buyer–supplier mapping) takes the product list workbook of all companies: the products
+  each group company deals in, the products each buyer and supplier deals in, and each product's UAE VAT rule (zero
+  rating, reverse charge). A group company in the list plans only its listed products, each sold to a buyer that buys
+  it and bought from a supplier that sells it; BL chains carry goods every company in the chain deals in, and group
+  sides and outside parties follow the goods. Companies the list does not cover plan as before.
+- Reverse charge: reverse-charge goods (mobile phones, tablets, computers and parts, metal scrap) sold in the UAE carry
+  no VAT on the invoice; the buyer accounts for the 5%. Their sales and purchases are "Reverse charge" in the Excel book,
+  the invoice list and the flow diagram (which shows the VAT the buyer accounts for). Zero-rated goods carry 0%.
+- Products & rates shows each product's category and VAT rule, which can be changed (it applies to every company).
+  A new product takes the rate of the same or a similar product already known; the rest are planned by amount until a
+  rate is typed in. Products a company had before that are not in its list stay, but are not planned.
+- Mapping: each buyer and supplier shows how many of the company's products it deals in; one that deals in none is
+  flagged and gets no invoices. Invoices whose buyer or supplier does not deal in the goods are flagged in the list.
+
 ## v2.28.0 – 29 Dec 2026
 - Weekly register (Invoice planning): each week's invoice register, Monday to Sunday, reviewed on the Sunday a week
   before and sent on the Friday before the week. Shows the coming weeks with their review and send dates and status,

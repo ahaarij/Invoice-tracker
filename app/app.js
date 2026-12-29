@@ -17,6 +17,8 @@
     // own key names, so data saved by the earlier tracker (companies, invoices, settings, ...) is never overwritten
     groupCos: [], partyMap: [], productList: [], projection27: { pct: 0, cos: {} }, invPlan: [], bankSettled: [], registers: [], plannerSettings: defaultSettings(),
     vatReg: [], bankAccts: [],
+    // product list workbook: VAT treatment of each product (tax) and the products each company deals in (deals)
+    prodBook: { tax: {}, deals: {}, file: '', at: '' },
   });
   let state = emptyState();
   // raising this number empties all planner data once ("start over"); 3 = fresh start of 23-Dec-2026
@@ -129,6 +131,7 @@
     if (oldChains) Object.assign(state.plannerSettings, { blShare: 5, chainIn: 'outside', chainV: 1 });
     let old = false; (state.invPlan || []).forEach((i) => { if (!i.purchaseDate || !i.collectBy || !i.payBy) { schedule(i); old = true; } });
     if (old) (state.groupCos || []).forEach((c) => respace(c.id));
+    state.prodBook = Object.assign({ tax: {}, deals: {}, file: '', at: '' }, state.prodBook || {});
     state.projection27 = Object.assign({ pct: 0, cos: {} }, state.projection27 || {});
     state.projection27.cos = state.projection27.cos || {};
   }
@@ -148,7 +151,7 @@
   const daysBetween = (a, b) => Math.round((new Date(b + 'T00:00:00Z') - new Date(a + 'T00:00:00Z')) / 864e5);
   const now = new Date(); const TODAY = isoUTC(new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate())));
   const pick = (a) => a[Math.floor(Math.random() * a.length)];
-  function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('show'), 4000); }
+  function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('show'), Math.max(4000, String(msg).length * 50)); }
   const DROP = new Set(['LLC', 'LIMITED', 'LTD', 'CO', 'PVT', 'L', 'C']);
   const FIX = { TRADIN: 'TRADING' };
   // a name's words, upper case, without LLC / Ltd / Co; a plural S is dropped ("Metals" = "Metal")
@@ -571,11 +574,12 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
       }
     });
     state.partyMap.forEach((m) => { if (m.region === 'Unknown' && m.party) add('info', m.co, [m.id], m.party, 'Region / country not given'); });
+    state.partyMap.forEach((m) => { if (m.party && m.co && !partyFits(m.co, m.party)) add('warn', m.co, [m.id], m.party, `${m.role === 'B' ? 'Buys' : 'Sells'} none of this company's products (product list): no invoices with it`); });
     if (state.vatReg.length) state.partyMap.forEach((m) => { if (m.region === 'UAE' && m.party && !vatOk(m.party)) add('info', m.co, [m.id], m.party, (vatOf(m.party) === 'NO' ? 'Not VAT registered' : 'VAT status not given') + ': no invoices allocated'); });
     flagCache = { list, byRow, byCo, use };
     return flagCache;
   }
-  const invalidate = () => { flagCache = null; };
+  const invalidate = () => { flagCache = null; dealsMemo.clear(); dealSets.clear(); };
 
   // ================================================================ 2. projection
   const QS = ['Q1', 'Q2', 'Q3', 'Q4'];
@@ -620,10 +624,17 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
   const services = (coId) => pcRead(coId).svc === true;
   const allocOk = (coId) => !state.vatReg.length || vatOk(coName(coId)) || zeroRated(coId);
   const zrParty = (party) => { const c = party && state.groupCos.find((x) => ekey(x.name) === ekey(party)); return !!(c && zeroRated(c.id)); };
-  // VAT treatment of a sale: VAT (5%), Zero rated (services, or a zero-rated company's VAT sale) or Out of scope (HK to HK and
-  // Export (BL): the goods never come into the UAE)
-  const taxOf = (i) => (services(i.co) ? 'Zero rated' : i.channel === 'VAT' ? (+i.vat ? 'VAT' : 'Zero rated') : 'Out of scope');
-  const buyTaxOf = (i) => (+i.costVat ? 'VAT' : zrParty(i.supplier) ? 'Zero rated' : 'Out of scope');
+  // VAT treatment of the goods, from the product list workbook (UAE VAT rules): zero-rated goods carry 0% VAT; reverse-charge
+  // goods (mobile phones, tablets, computers and their parts, metal scrap) sold in the UAE to a VAT-registered buyer for resale
+  // carry no VAT on the invoice: the invoice says "reverse charge" and the buyer accounts for the 5% itself
+  const goodsTax = (i) => (services(i.co) ? null : prodTax(i.product));
+  const rcGoods = (i) => { const t = goodsTax(i); return !!(t && t.rc); };
+  const zrGoods = (i) => { const t = goodsTax(i); return !!(t && t.zr); };
+  const uaeSupplier = (i) => { if (!i.supplier || (+i.chainPos || 0) > 1) return false; const m = mapRow(i.co, 'S', i.supplier); return !!(m && m.region === 'UAE'); };
+  // VAT treatment of a sale: VAT (5%), Reverse charge (no VAT on the invoice, the buyer accounts for it), Zero rated (services,
+  // zero-rated goods, or a zero-rated company's VAT sale) or Out of scope (HK to HK and Export (BL): the goods never come into the UAE)
+  const taxOf = (i) => (services(i.co) ? 'Zero rated' : i.channel === 'VAT' ? (+i.vat ? 'VAT' : !zeroRated(i.co) && !zrGoods(i) && rcGoods(i) ? 'Reverse charge' : 'Zero rated') : 'Out of scope');
+  const buyTaxOf = (i) => (+i.costVat ? 'VAT' : zrParty(i.supplier) ? 'Zero rated' : uaeSupplier(i) && zrGoods(i) ? 'Zero rated' : uaeSupplier(i) && rcGoods(i) ? 'Reverse charge' : 'Out of scope');
   const kindOf = (i) => (services(i.co) ? (i.channel === 'VAT' ? 'Services, UAE buyer' : 'Export of services') : ({ VAT: 'VAT invoice', BL: 'Export (BL)', HK: 'HK to HK' })[i.channel]);
   const vatPct = (coId) => { if (zeroRated(coId) || (state.vatReg.length && !vatOk(coName(coId)))) return 0; const v = num(pcRead(coId).vatPct); return v != null && v >= 0 && v <= 1 ? v : 0.125; };
   const qShape = (coId, q) => { const t = QS.reduce((a, x) => a + Math.max(0, vat26(coId, x) || 0), 0); return t > 0 ? Math.max(0, vat26(coId, q) || 0) / t : 0.25; };
@@ -699,8 +710,9 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
   }
   const vatOf = (name) => { const v = vatRec(name); return v ? v.vat : ''; };   // 'YES' | 'NO' | ''
   const vatOk = (name) => vatOf(name) === 'YES';
-  function eligible(coId, ch) {
-    const rows = state.partyMap.filter((m) => m.co === coId && m.party);
+  // any: also parties that deal in none of the company's products (product list)
+  function eligible(coId, ch, any) {
+    const rows = state.partyMap.filter((m) => m.co === coId && m.party && (any || partyFits(coId, m.party)));
     const both = new Set(rows.filter((m) => m.role === 'B').map((m) => ekey(m.party)).filter((k) => rows.some((x) => x.role === 'S' && ekey(x.party) === k)));
     const get = (role, regs) => [...new Map(rows.filter((m) => m.role === role && regs.includes(m.region) && !both.has(ekey(m.party)) && (m.region !== 'UAE' || vatOk(m.party) || zrParty(m.party))).map((m) => [ekey(m.party), m.party])).values()];
     if (ch === 'VAT') return { buyers: get('B', ['UAE']), suppliers: get('S', ['UAE']) };
@@ -750,6 +762,58 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
     const c2 = c.filter((p) => p.id !== notId);
     return pick(c2.length ? c2 : c);
   }
+  // ---- the product list workbook: what each company deals in, and the VAT treatment of each product
+  const pwords = (n) => String(n || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().split(' ').filter(Boolean).map((t) => (t.length > 4 && /[^s]s$/.test(t) ? t.slice(0, -1) : t));
+  const pk = (n) => pwords(n).join('');   // so Copper Cathodes = COPPER CATHODE
+  const prodTax = (name) => (name && state.prodBook.tax[pk(name)]) || null;
+  const taxLabel = (t) => (t && t.zr ? 'Zero rated' : t && t.rc ? 'Reverse charge' : 'Standard 5%');
+  function lev(a, b) {
+    if (Math.abs(a.length - b.length) > 2) return 3;
+    let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+    for (let i = 1; i <= a.length; i++) { const cur = [i]; for (let j = 1; j <= b.length; j++) cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)); prev = cur; }
+    return prev[b.length];
+  }
+  // the product list entry of a company or party: same name; or one name starts the other ("Blue Sky" = "Bluesky FZ LLC",
+  // "Alpha Trading Br of Beta FZE" = "Alpha Trading"); or a typo of up to two letters
+  const dealsMemo = new Map();
+  function dealsEntry(name) {
+    const k = nkey(name); if (!k) return null;
+    if (dealsMemo.has(k)) return dealsMemo.get(k);
+    const D = state.prodBook.deals, keys = Object.keys(D);
+    let hit = D[k] || null;
+    if (!hit) { const c = keys.filter((x) => Math.min(x.length, k.length) >= 8 && (x.startsWith(k) || k.startsWith(x))).sort((a, b) => b.length - a.length); if (c.length) hit = D[c[0]]; }
+    if (!hit && k.length >= 10) { const c = keys.find((x) => lev(x, k) <= 2); if (c) hit = D[c]; }
+    if (!hit) { const e = ekey(name), c = keys.find((x) => ekey(D[x].name) === e); if (c) hit = D[c]; }
+    dealsMemo.set(k, hit); return hit;
+  }
+  // the products a company or party deals in (a set of product keys), or null when the product list does not cover it
+  const dealSets = new Map();
+  const dealsOf = (name) => { const e = dealsEntry(name); if (!e) return null; if (!dealSets.has(e)) dealSets.set(e, new Set(e.products.map(pk))); return dealSets.get(e); };
+  const deals = (party, p) => { const d = dealsOf(party); return !d || d.has(pk(p.name || p)); };
+  // a company has a product list when the workbook gives its products: only those are planned
+  const listed = (coId) => state.productList.filter((p) => p.co === coId && p.listed);
+  const hasList = (coId) => state.productList.some((p) => p.co === coId && p.listed);
+  const planProducts = (coId) => (hasList(coId) ? listed(coId) : productsFor(coId).filter((p) => +p.rate > 0));
+  // a party with a product list that has none of this company's products in it gets no invoices from or to it
+  const partyFits = (coId, party) => { if (!hasList(coId)) return true; const d = dealsOf(party); return !d || listed(coId).some((p) => d.has(pk(p.name))); };
+  const leastUsed = (list, use) => { if (!list.length) return ''; const m = Math.min(...list.map((x) => use.get(ekey(x)) || 0)); return pick(list.filter((x) => (use.get(ekey(x)) || 0) === m)); };
+  // goods for a sale to this buyer: a product the company deals in, the buyer buys and one of the suppliers sells; then the
+  // least used supplier that sells it. strict: null when there is none (the caller tries another buyer)
+  function chooseGoods(coId, ch, buyer, sups, su, hint, notId, strict) {
+    if (services(coId)) return { prod: null, supplier: leastUsed(sups, su) };
+    const all = planProducts(coId);
+    let ps = all.filter((p) => deals(buyer, p) && (!sups.length || sups.some((s) => deals(s, p))));
+    if (!ps.length) { if (strict && hasList(coId)) return null; ps = all.filter((p) => deals(buyer, p)); }
+    if (!ps.length) { if (hasList(coId)) ps = all; else { const p = pickProduct(coId, hint, notId, ch); return { prod: p, supplier: leastUsed(sups, su) }; } }
+    if (ch) { const inCh = ps.filter((p) => (p.channels || []).includes(ch)); if (inCh.length) ps = inCh; }
+    if (!hasList(coId)) { const rated = ps.filter((p) => +p.rate > 0); if (rated.length) ps = rated; }
+    const toks = String(hint || '').toUpperCase().split(/[^A-Z]+/).filter((t) => t.length >= 4 && t !== 'OPEN');
+    const byHint = toks.length ? ps.filter((p) => toks.some((t) => (p.name + ' ' + (p.category || '')).toUpperCase().includes(t))) : [];
+    if (byHint.length) ps = byHint;
+    const other = ps.filter((p) => p.id !== notId), prod = ps.length ? pick(other.length ? other : ps) : null;
+    const fit = prod ? sups.filter((s) => deals(s, prod)) : sups;
+    return { prod, supplier: leastUsed(fit.length ? fit : sups, su) };
+  }
   // set the amounts of an invoice from net (keeps qty × rate when a product is set)
   function priceInvoice(inv, targetNet) {
     const p = state.productList.find((x) => x.id === inv.productId);
@@ -758,11 +822,12 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
       else { inv.qty = null; inv.rate = null; inv.net = Math.round(targetNet); }
     }
     if (inv.qty != null && inv.rate != null && inv.qty !== '' && inv.rate !== '') inv.net = r2(+inv.qty * +inv.rate);
-    inv.vat = inv.channel === 'VAT' && !zeroRated(inv.co) ? r2(inv.net * state.plannerSettings.vatRate) : 0;
+    const noVat = zrGoods(inv) || rcGoods(inv);   // zero-rated or reverse-charge goods: no VAT on the invoice
+    inv.vat = inv.channel === 'VAT' && !zeroRated(inv.co) && !noVat ? r2(inv.net * state.plannerSettings.vatRate) : 0;
     inv.gross = r2(inv.net + inv.vat);
     const srow = inv.supplier ? mapRow(inv.co, 'S', inv.supplier) : null;
     inv.costNet = r2(inv.net * (1 - marginOf(inv.co)));
-    inv.costVat = srow && srow.region === 'UAE' && !zrParty(inv.supplier) ? r2(inv.costNet * state.plannerSettings.vatRate) : 0;
+    inv.costVat = srow && srow.region === 'UAE' && !zrParty(inv.supplier) && !noVat ? r2(inv.costNet * state.plannerSettings.vatRate) : 0;
     inv.costGross = r2(inv.costNet + inv.costVat);
     return inv;
   }
@@ -841,31 +906,49 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
     const L = state.invPlan.filter((i) => i.channel === 'BL' && i.status === 'suggested' && !i.manual && !i.chain && !services(i.co) && cosIds.has(i.co) && inRange(i.date, range))
       .sort((x, y) => (x.date < y.date ? -1 : x.date > y.date ? 1 : 0));
     const groups = [];
+    // the goods all companies of a chain deal in (product list); null = not limited
+    const goodsOf = (co) => (hasList(co) ? new Set(listed(co).map((p) => pk(p.name))) : null);
+    const meet = (a, b) => (!a ? b : !b ? a : new Set([...a].filter((x) => b.has(x))));
     L.forEach((i) => {
-      let best = null, bd = Infinity;
+      let best = null, bd = Infinity; const gi = goodsOf(i.co);
       for (const g of groups) {
         if (g.t.length >= cap || g.cos.has(i.co) || daysBetween(g.d, i.date) > win) continue;
+        const m = meet(g.ps, gi); if (m && !m.size) continue;
         const d = Math.abs(g.t[0].net - i.net); if (d < bd) { bd = d; best = g; }
       }
-      if (best) { best.t.push(i); best.cos.add(i.co); } else groups.push({ d: i.date, t: [i], cos: new Set([i.co]) });
+      if (best) { best.t.push(i); best.cos.add(i.co); best.ps = meet(best.ps, gi); } else groups.push({ d: i.date, t: [i], cos: new Set([i.co]), ps: gi });
     });
     const days = saleDays(planRange(p)); if (!days.length) return 0;
     let made = 0; fromUAE = 0;
-    groups.forEach(({ t: g }) => {
+    groups.forEach(({ t: g, ps: common }) => {
       if (g.length < 2) return;
       g.sort((x, y) => x.net - y.net);
+      // the chain's goods: the first trade's product when every company deals in it, else one they all deal in
+      const goodsFor = (A) => {
+        const cur = state.productList.find((x) => x.id === A.productId);
+        if (!common || (cur && common.has(pk(cur.name)))) return cur || null;
+        // the first company's own entry when it lists the product, else another chain company's entry
+        const own = listed(A.co).filter((x) => common.has(pk(x.name))), seen = new Set(own.map((x) => pk(x.name)));
+        const ok = own.concat(g.filter((t) => t !== A).flatMap((t) => listed(t.co)).filter((x) => common.has(pk(x.name)) && !seen.has(pk(x.name)) && (seen.add(pk(x.name)), true)));
+        const r = ok.filter((x) => +x.rate > 0);
+        return pick(r.length ? r : ok) || cur || null;
+      };
       // goods from outside the UAE: the first company imports them from an HK or overseas supplier, and the last sends
       // them out the same way (from HK: to an HK buyer; from overseas: exported to an overseas buyer)
       let inSup = null, outBuyer = null;
       if (S.chainIn === 'outside') {
         const firsts = g.filter((x) => outSuppliers(x.co).length);
         if (firsts.length) {
-          const A0 = pick(firsts); inSup = pick(outSuppliers(A0.co));
-          const rest = g.filter((x) => x !== A0), lasts = rest.filter((x) => outBuyers(x.co, inSup.region).length), Z = lasts.length ? pick(lasts) : null;
+          const A0 = pick(firsts), gd = goodsFor(A0), sells = (m) => !gd || deals(m.party, gd);
+          const os = outSuppliers(A0.co), osOk = os.filter(sells); inSup = pick(osOk.length ? osOk : os);
+          const buys = (b) => !gd || deals(b, gd);
+          const rest = g.filter((x) => x !== A0), lasts = rest.filter((x) => outBuyers(x.co, inSup.region).length), lastsOk = lasts.filter((x) => outBuyers(x.co, inSup.region).some(buys));
+          const Z = lastsOk.length ? pick(lastsOk) : lasts.length ? pick(lasts) : null;
           g.splice(0, g.length, A0, ...rest.filter((x) => x !== Z), ...(Z ? [Z] : []));
-          if (Z) outBuyer = pick(outBuyers(Z.co, inSup.region));
+          if (Z) { const ob = outBuyers(Z.co, inSup.region), obOk = ob.filter(buys); outBuyer = pick(obOk.length ? obOk : ob); }
         } else fromUAE++;
       }
+      { const A = g[0], gd = goodsFor(A); if (gd && gd.id !== A.productId) Object.assign(A, { productId: gd.id, product: gd.name, unit: gd.unit || '' }); }
       // goods with a rate: each company earns a fixed amount per unit, the first chainUnit (AED 85), each next one chainStep
       // more (90, 95, 100 ...); goods without a rate: each company sells at its cost plus its own GP margin
       const n = g.length, f = []; g.forEach((x, k) => f.push(k ? f[k - 1] / Math.max(0.01, 1 - marginOf(x.co)) : 1));
@@ -887,7 +970,8 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
       if (A.supplier && inChain.has(ekey(A.supplier))) {
         const alt = eligible(A.co, 'BL').suppliers.filter((x) => !inChain.has(ekey(x)));
         if (!alt.length) return;
-        A.supplier = pick(alt); A.purchaseCredit = creditFor(A.co, 'S', A.supplier);
+        const altOk = prod ? alt.filter((x) => deals(x, prod)) : [];
+        A.supplier = pick(altOk.length ? altOk : alt); A.purchaseCredit = creditFor(A.co, 'S', A.supplier);
       }
       g.forEach((t, k) => {
         Object.assign(t, { chain: id, chainPos: k + 1, chainLen: n, date: dates[k], productId: A.productId, product: A.product, unit: A.unit, ladder: !!ladder });
@@ -895,7 +979,7 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
         if (k > 0) { t.supplier = coName(g[k - 1].co); t.purchaseCredit = g[k - 1].creditDays; }
         if (qty) { t.qty = qty; t.rate = r2(rateK(k)); t.net = r2(qty * t.rate); } else { t.qty = null; t.rate = null; t.net = Math.round(base * f[k]); }
         t.vat = 0; t.gross = t.net;
-        if (k === 0) { const srow = t.supplier ? mapRow(t.co, 'S', t.supplier) : null; t.costNet = ladder ? r2(qty * buyA) : r2(t.net * (1 - marginOf(t.co))); t.costVat = srow && srow.region === 'UAE' ? r2(t.costNet * S.vatRate) : 0; }
+        if (k === 0) { const srow = t.supplier ? mapRow(t.co, 'S', t.supplier) : null; t.costNet = ladder ? r2(qty * buyA) : r2(t.net * (1 - marginOf(t.co))); t.costVat = srow && srow.region === 'UAE' && !zrParty(t.supplier) && !zrGoods(t) && !rcGoods(t) ? r2(t.costNet * S.vatRate) : 0; }
         else { t.costNet = g[k - 1].net; t.costVat = 0; }
         t.costGross = r2(t.costNet + t.costVat);
         t.purchaseDate = k === 0 ? bizAdd(dates[0], -leadOf(t.co)) : dates[k - 1]; t.pdManual = true; t.payManual = false;
@@ -937,9 +1021,11 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
     return out;
   }
   const linkMaster = (F) => (F && F.linkOf ? state.invPlan.find((x) => x.id === F.linkOf) : null);
-  function outsideParty(coId, ch, role, not) {
+  // goods: prefer a party that deals in them (product list)
+  function outsideParty(coId, ch, role, not, goods) {
     const ks = new Set(not.map(ekey)), L = eligible(coId, ch)[role].filter((x) => !isGroup(x) && !ks.has(ekey(x)));
-    return L.length ? pick(L) : '';
+    const ok = goods ? L.filter((x) => deals(x, goods)) : [];
+    return ok.length ? pick(ok) : L.length ? pick(L) : '';
   }
   // the channel of the linked invoice: a sale inside the UAE is a VAT invoice, one inside Hong Kong is HK to HK
   function linkChannel(M, side) {
@@ -949,8 +1035,8 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
   function makeLink(M, side, G) {
     const A = coName(M.co), ch = linkChannel(M, side);
     const F = { id: uid(), co: G.id, channel: ch, status: 'suggested', invNo: '', linkOf: M.id, linkSide: side, note: '', qty: null, rate: null, net: 0 };
-    if (side === 'sup') { F.buyer = A; F.supplier = outsideParty(G.id, ch, 'suppliers', [A]); F.creditDays = creditFor(G.id, 'B', A); F.purchaseCredit = creditFor(G.id, 'S', F.supplier); }
-    else { F.supplier = A; F.buyer = outsideParty(G.id, ch, 'buyers', [A]); F.creditDays = creditFor(G.id, 'B', F.buyer); F.purchaseCredit = M.creditDays; }
+    if (side === 'sup') { F.buyer = A; F.supplier = outsideParty(G.id, ch, 'suppliers', [A], M.product); F.creditDays = creditFor(G.id, 'B', A); F.purchaseCredit = creditFor(G.id, 'S', F.supplier); }
+    else { F.supplier = A; F.buyer = outsideParty(G.id, ch, 'buyers', [A], M.product); F.creditDays = creditFor(G.id, 'B', F.buyer); F.purchaseCredit = M.creditDays; }
     state.invPlan.push(F); syncLink(F, M);
     return F;
   }
@@ -1052,7 +1138,7 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
       if (gone.length) { const g = new Set(gone); state.invPlan = state.invPlan.filter((x) => !g.has(x)); dropped += gone.length; }
       have.forEach((F) => {
         const own = F.linkSide === 'sup' ? 'supplier' : 'buyer', M = byId.get(F.linkOf);
-        if (F.status === 'suggested' && !F.manual && F[own] && isGroup(F[own])) F[own] = outsideParty(F.co, F.channel, F.linkSide === 'sup' ? 'suppliers' : 'buyers', [coName(M.co)]);
+        if (F.status === 'suggested' && !F.manual && F[own] && isGroup(F[own])) F[own] = outsideParty(F.co, F.channel, F.linkSide === 'sup' ? 'suppliers' : 'buyers', [coName(M.co)], M.product);
         syncLink(F, M); touched.add(F.co); touched.add(M.co);
       });
       const fresh = [];
@@ -1122,8 +1208,9 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
     if (!allocOk(coId)) return { n: 0, why: vatOf(coName(coId)) === 'NO' ? 'not VAT registered, so not allocated' : 'VAT status not given, so not allocated' };
     if (gap <= 1) return { n: 0, why: target ? 'already covered' : 'no projection' };
     const el = eligible(coId, ch);
-    if (!el.buyers.length) return { n: 0, why: `no ${ch === 'VAT' ? 'VAT-registered UAE' : ch === 'BL' ? 'overseas' : 'HK'} buyers in the mapping` };
-    if (ch !== 'HK' && !el.suppliers.length) return { n: 0, why: 'no VAT-registered UAE suppliers in the mapping' };
+    const elAny = eligible(coId, ch, true);
+    if (!el.buyers.length) return { n: 0, why: elAny.buyers.length ? `none of its ${ch === 'VAT' ? 'UAE' : ch === 'BL' ? 'overseas' : 'HK'} buyers buys its products (product list)` : `no ${ch === 'VAT' ? 'VAT-registered UAE' : ch === 'BL' ? 'overseas' : 'HK'} buyers in the mapping` };
+    if (ch !== 'HK' && !el.suppliers.length) return { n: 0, why: elAny.suppliers.length ? 'none of its UAE suppliers sells its products (product list)' : 'no VAT-registered UAE suppliers in the mapping' };
     const CS = cset(coId), avg = CS.avg[ch], sp = +CS.spread || 0, mn = minSale(coId);
     const n = mn ? Math.min(Math.max(1, Math.round(gap / Math.max(avg, mn))), Math.floor(gap / mn)) : Math.max(1, Math.round(gap / avg));
     if (n < 1) return { n: 0, why: `what is left (${fmt(gap)}) is below the minimum invoice` };
@@ -1136,8 +1223,13 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
     const dates = Array.from({ length: n }, () => weightedDay(coId, days, periodRange(p))).sort();   // random dates, following the weekly targets
     let left = gap;
     for (let i = 0; i < n; i++) {
-      const buyer = buyers[i % buyers.length], supplier = sups.length ? sups[i % sups.length] : '';
-      const brow = mapRow(coId, 'B', buyer), prod = services(coId) ? null : pickProduct(coId, brow && brow.product, null, ch);
+      // the next buyer that buys something the company sells and one of its suppliers sells; else the next buyer anyway
+      let buyer = buyers[i % buyers.length], g = null;
+      for (let t = 0; t < buyers.length && !g; t++) { const b = buyers[(i + t) % buyers.length], r = mapRow(coId, 'B', b); g = chooseGoods(coId, ch, b, sups, su, r && r.product, null, true); if (g) buyer = b; }
+      const brow = mapRow(coId, 'B', buyer);
+      if (!g) g = chooseGoods(coId, ch, buyer, sups, su, brow && brow.product, null, false);
+      const prod = g.prod, supplier = g.supplier || '';
+      if (supplier) su.set(ekey(supplier), (su.get(ekey(supplier)) || 0) + 1);
       const inv = { id: uid(), co: coId, channel: ch, status: 'suggested', date: dates[i], invNo: '', buyer, supplier,
         productId: prod ? prod.id : '', product: prod ? prod.name : (brow && brow.product) || (services(coId) ? 'Services' : ''), unit: prod ? prod.unit : '', qty: null, rate: null, net: 0,
         creditDays: creditFor(coId, 'B', buyer), purchaseCredit: creditFor(coId, 'S', supplier), note: '' };
@@ -1155,9 +1247,11 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
     const bu = useCount(inv.co, inv.channel, range, 'buyer');
     const ob = el.buyers.filter((b) => ekey(b) !== ekey(inv.buyer));
     if (ob.length) { const min = Math.min(...ob.map((b) => bu.get(ekey(b)) || 0)); inv.buyer = pick(ob.filter((b) => (bu.get(ekey(b)) || 0) <= min + 1)); }
-    const os = el.suppliers.filter((s) => ekey(s) !== ekey(inv.supplier)); if (os.length) inv.supplier = pick(os);
+    const os = el.suppliers.filter((s) => ekey(s) !== ekey(inv.supplier));
     const days = saleDays([range[0] < TODAY && TODAY <= range[1] ? TODAY : range[0], range[1]], inv.co); if (days.length) inv.date = pick(days);
-    const brow = mapRow(inv.co, 'B', inv.buyer), prod = services(inv.co) ? null : pickProduct(inv.co, brow && brow.product, inv.productId, inv.channel);
+    const brow = mapRow(inv.co, 'B', inv.buyer), su = new Map();
+    const g = chooseGoods(inv.co, inv.channel, inv.buyer, os.length ? os : el.suppliers, su, brow && brow.product, inv.productId, false), prod = g.prod;
+    if (g.supplier) inv.supplier = g.supplier;
     const net = +inv.net;
     if (prod) { inv.productId = prod.id; inv.product = prod.name; inv.unit = prod.unit || ''; } else if (brow && brow.product && !inv.productId) inv.product = brow.product;
     inv.creditDays = creditFor(inv.co, 'B', inv.buyer); inv.purchaseCredit = creditFor(inv.co, 'S', inv.supplier);
@@ -1390,13 +1484,28 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
           <td><select data-m="region" ${dis}>${REG.map((r) => `<option ${m.region === r ? 'selected' : ''}>${r}</option>`).join('')}</select></td>
           <td><input data-m="country" value="${esc(m.country)}" ${dis} style="width:100px"></td>
           <td><input data-m="party" value="${esc(m.party)}" list="parties" ${dis}>${fl.map((x) => `<span class="flag ${x.lvl}">${esc(x.msg)}</span>`).join('')}${isGroup(m.party) ? (() => { const g = state.groupCos.find((x) => ekey(x.name) === ekey(m.party)); return `<a href="#" class="flag info" data-ui-set="co=${g.id}" title="Open ${esc(g.name)}">group company ›</a>`; })() : m.party ? `<button class="linkbtn" data-act="make-group" title="Make ${esc(m.party)} one of our group companies">Make group company</button>` : ''}</td>
-          <td><input data-m="product" value="${esc(m.product)}" ${dis}></td><td><input data-m="contact" value="${esc(m.contact)}" ${dis}></td>
+          <td><input data-m="product" value="${esc(m.product)}" ${dis}>${prodNote(m)}</td><td><input data-m="contact" value="${esc(m.contact)}" ${dis}></td>
           <td><input type="number" data-m="creditDays" value="${esc(m.creditDays)}" placeholder="${role === 'B' ? cset(m.co).saleCredit : cset(m.co).purchaseCredit}" ${dis} style="width:80px;min-width:70px"></td>
           <td class="small muted wrap">${esc(m.basis || '')}</td><td>${locked ? '' : `<button class="btn icon danger" data-act="del-row" title="Remove row">${I.x}</button>`}</td></tr>`;
       });
     });
     h += `</tbody></table></div></div>` + productsCard(c) + `</div></div>`;
     return h;
+  }
+  // an invoice whose buyer or supplier does not deal in its goods (product list)
+  function goodsWarn(i) {
+    if (!i.product || services(i.co) || !Object.keys(state.prodBook.deals).length) return '';
+    const w = [i.buyer && !deals(i.buyer, i.product) ? 'the buyer does not buy' : '', i.supplier && !deals(i.supplier, i.product) ? 'the supplier does not sell' : ''].filter(Boolean);
+    return w.length ? `<span class="flag warn" title="Product list: ${w.join(' and ')} ${esc(i.product)}">${w.length > 1 ? 'buyer, supplier' : w[0].includes('buyer') ? 'buyer' : 'supplier'} not in product list</span>` : '';
+  }
+  // what a party deals in, against the company's own products (product list)
+  function prodNote(m) {
+    if (!m.party || !Object.keys(state.prodBook.deals).length) return '';
+    const d = dealsOf(m.party);
+    if (!d) return '<span class="small muted" style="display:block" title="Not in the product list: planned with any of the company\'s products">not in the product list</span>';
+    if (!hasList(m.co)) return `<span class="small muted" style="display:block">deals in ${d.size} products</span>`;
+    const L = listed(m.co), both = L.filter((p) => d.has(pk(p.name)));
+    return both.length ? `<span class="small muted" style="display:block" title="${esc(both.map((p) => p.name).join(', '))}">${both.length} of its ${L.length} products</span>` : '';
   }
   function flagsCard(f) {
     const ord = { err: 0, warn: 1, info: 2 };
@@ -1421,10 +1530,14 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
     return h + '</tbody></table></div></div>';
   }
   function productsCard(c) {
-    const ps = state.productList.filter((p) => p.co === c.id);
-    return `<div class="card"><div class="card-head"><div><h2>Products & rates</h2><p class="sub">Used to build invoices (quantity × rate). "Load products" takes the product details of all companies, the invoice master's P&S register tab, or any list with Company, Product, Unit, Rate. Rates are AED per unit before VAT.</p></div><button class="btn sm" data-act="add-prod">${I.plus}Product</button></div>
-      <div class="tw"><table><thead><tr><th>Product</th><th>Unit</th><th class="num">Sale rate (AED)</th><th class="num">Bought at (AED)</th><th class="num">Typical qty</th><th>Traded as</th><th>Source</th><th></th></tr></thead><tbody>${ps.map((p) => `<tr data-pid="${p.id}"><td><input data-p="name" value="${esc(p.name)}" style="min-width:260px"></td><td><input data-p="unit" value="${esc(p.unit)}" style="width:70px;min-width:60px"></td><td><input type="number" step="0.01" data-p="rate" value="${esc(p.rate)}"></td><td class="num">${p.buyRate ? fmt(p.buyRate, 2) : '–'}</td><td class="num">${p.qty ? fmt(p.qty, 2) : '–'}</td><td class="small">${(p.channels || []).map((c) => CH[c]).join(', ') || '–'}</td><td class="small muted">${p.src ? esc(p.src) + (p.rateFrom === 'bought + margin' ? ', rate = bought + margin' : '') : 'typed in'}</td><td><button class="btn icon danger" data-act="del-prod" title="Remove product">${I.x}</button></td></tr>`).join('') || '<tr><td colspan="8" class="muted">No products yet. Invoices are suggested by amount only.</td></tr>'}</tbody></table></div></div>`;
+    const lst = hasList(c.id), ps = state.productList.filter((p) => p.co === c.id).sort((a, b) => (b.listed ? 1 : 0) - (a.listed ? 1 : 0) || String(a.category || '').localeCompare(String(b.category || '')));
+    const PB = state.prodBook, vatSel = (p) => { const t = prodTax(p.name), v = t && t.zr ? 'zr' : t && t.rc ? 'rc' : 'std';
+      return `<select data-ptax="1" title="${esc(t && t.basis ? t.basis : t ? 'Set in the app' : 'Not in the VAT rules: standard 5% assumed')}" style="width:140px;min-width:0">${[['std', 'Standard 5%'], ['zr', 'Zero rated'], ['rc', 'Reverse charge']].map(([k, l]) => `<option value="${k}" ${v === k ? 'selected' : ''}>${l}</option>`).join('')}</select>${t ? '' : '<span class="flag info">no rule</span>'}`; };
+    const head = lst ? `Products this company deals in, from the product list (${esc(PB.file || 'workbook')}${PB.at ? ', ' + dLabel(PB.at) : ''}). Only these are planned, with a buyer that buys the product and a supplier that sells it.` : 'Used to build invoices (quantity × rate).';
+    return `<div class="card"><div class="card-head"><div><h2>Products & rates</h2><p class="sub">${head} "Load products" takes the product list of all companies (with each product's zero rating and reverse charge), the product details of all companies, the invoice master's P&S register tab, or any list with Company, Product, Unit, Rate. Rates are AED per unit before VAT; a product without a rate is planned by amount. The VAT column applies to the product in every company.</p></div><button class="btn sm" data-act="add-prod">${I.plus}Product</button></div>
+      <div class="tw"><table><thead><tr><th>Product</th><th>Category</th><th>Unit</th><th class="num">Sale rate (AED)</th><th class="num">Bought at (AED)</th><th class="num">Typical qty</th><th>VAT in the UAE</th><th>Source</th><th></th></tr></thead><tbody>${ps.map((p) => `<tr data-pid="${p.id}" class="${lst && !p.listed ? 'muted' : ''}"><td><input data-p="name" value="${esc(p.name)}" style="min-width:260px">${lst && !p.listed ? '<span class="flag info">not in the product list, not planned</span>' : ''}</td><td class="small">${esc(p.category || '–')}</td><td><input data-p="unit" value="${esc(p.unit)}" style="width:70px;min-width:60px"></td><td><input type="number" step="0.01" data-p="rate" value="${esc(p.rate)}" placeholder="${p.listed ? 'needed' : ''}"></td><td class="num">${p.buyRate ? fmt(p.buyRate, 2) : '–'}</td><td class="num">${p.qty ? fmt(p.qty, 2) : '–'}</td><td>${vatSel(p)}</td><td class="small muted">${p.src ? esc(p.src) + (p.rateFrom === 'bought + margin' ? ', rate = bought + margin' : p.rateFrom ? ', ' + esc(p.rateFrom) : '') : 'typed in'}</td><td><button class="btn icon danger" data-act="del-prod" title="Remove product">${I.x}</button></td></tr>`).join('') || '<tr><td colspan="9" class="muted">No products yet. Invoices are suggested by amount only.</td></tr>'}</tbody></table></div></div>`;
   }
+
 
   // Master audit file, tab "2026 Projection": Company, Revenue growth % (input), Revenue FY2026, Q1..Q4 2026 VAT Sales
   function readAudit(sh) {
@@ -1571,9 +1684,9 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
       const prod = ps.length ? `<select data-i="productId" ${d}><option value="">${esc(i.productId ? '–' : i.product || '–')}</option>${ps.map((p) => `<option value="${p.id}" ${p.id === i.productId ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select>` : `<input data-i="product" value="${esc(i.product)}" ${d}>`;
       h += `<tr class="${s ? 'sugg' : 'conf'}" data-iid="${i.id}"><td>${s ? '<span class="badge b-warn">Suggested</span>' : `<span class="badge b-good">${I.check}Confirmed</span>`}${lm ? `<span class="flag info" title="Planned because ${esc(coName(lm.co))} ${i.linkSide === 'sup' ? 'buys from' : 'sells to'} ${esc(coName(i.co))}; it follows that invoice">Group side of ${esc(short(coName(lm.co)))}</span>` : ''}</td>
         <td><input type="date" data-i="date" value="${i.date}" ${d} style="width:130px"></td><td><input data-i="invNo" value="${esc(i.invNo)}" placeholder="${s ? 'on confirm' : ''}" ${d} style="width:110px;min-width:90px"></td>
-        ${all ? `<td class="small">${esc(short(coName(i.co)))}</td>` : ''}<td>${sel('buyer', el.buyers)}</td><td>${sel('supplier', el.suppliers)}</td><td>${prod}</td>
+        ${all ? `<td class="small">${esc(short(coName(i.co)))}</td>` : ''}<td>${sel('buyer', el.buyers)}</td><td>${sel('supplier', el.suppliers)}</td><td>${prod}${goodsWarn(i)}</td>
         <td><input type="number" data-i="qty" value="${esc(i.qty)}" ${d} style="width:90px"></td><td><input type="number" step="0.01" data-i="rate" value="${esc(i.rate)}" ${d} style="width:90px"></td>
-        <td>${i.qty != null && i.rate != null && i.rate !== '' ? `<span class="num">${fmt(i.net, 2)}</span>` : `<input type="number" data-i="net" value="${esc(i.net)}" ${d}>`}</td><td class="num">${fmt(i.vat, 2)}</td><td class="num">${fmt(i.gross, 2)}</td>
+        <td>${i.qty != null && i.rate != null && i.rate !== '' ? `<span class="num">${fmt(i.net, 2)}</span>` : `<input type="number" data-i="net" value="${esc(i.net)}" ${d}>`}</td><td class="num">${fmt(i.vat, 2)}${!i.vat && taxOf(i) === 'Reverse charge' ? '<span class="flag info" title="Reverse charge: no VAT on the invoice; the buyer accounts for the 5%">RC</span>' : ''}</td><td class="num">${fmt(i.gross, 2)}</td>
         <td><input type="number" data-i="creditDays" value="${esc(i.creditDays)}" ${d} style="width:70px;min-width:60px"></td><td class="small">${dLabel(i.collectBy)}</td>
         <td><input type="date" data-i="purchaseDate" value="${i.purchaseDate || ''}" ${d} style="width:130px">${i.purchaseDate > i.date ? '<span class="flag err">After the sale: no stock</span>' : ''}</td><td class="num">${fmt(i.costNet, 2)}</td>
         <td><input type="date" data-i="payBy" value="${i.payBy || ''}" ${d} style="width:130px">${i.payBy === i.collectBy ? '<span class="flag err">Same day as collection</span>' : ''}</td>
@@ -1659,7 +1772,7 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
         else h += `<div class="tw"><table class="simple"><thead><tr><th>Date</th><th>Type</th><th>Invoice from</th><th></th><th>Invoice to</th><th>Product</th><th class="num">Qty</th><th class="num">Rate</th><th class="num">Amount (AED)</th><th></th></tr></thead><tbody>
           ${L.map((l, k) => `${k === 0 || monday(L[k - 1].d) !== monday(l.d) ? (() => { const W = L.filter((x) => monday(x.d) === monday(l.d)); return `<tr class="grp"><td colspan="10">Week of ${dLabel(monday(l.d))} <span class="muted" style="font-weight:400">· ${W.filter((x) => x.buy).length} purchases, ${W.filter((x) => !x.buy).length} sales</span></td></tr>`; })() : ''}<tr class="${l.i.status === 'suggested' ? 'plan' : ''}" data-iid="${l.i.id}"><td class="small">${dLabel(l.d)}</td><td><span class="badge ${l.buy ? 'b-n' : 'b-acc'}">${l.buy ? 'Purchase' : 'Sale'}</span></td><td><b>${esc(l.from)}</b></td><td class="arrow">→</td><td><b>${esc(l.to)}</b></td>
             <td class="prod">${l.i.productId ? esc(l.i.product) : '<span class="muted">–</span>'}</td><td class="num">${l.i.productId && l.qty != null ? `${fmt(l.qty)} <span class="muted small">${esc(l.i.unit || '')}</span>` : '<span class="muted">–</span>'}</td><td class="num">${l.i.productId && l.rate != null ? fmt(l.rate, 2) : '<span class="muted">–</span>'}</td>
-            <td class="num">${fmt(l.amt)}<span class="kind">${l.buy ? (l.i.costVat ? 'incl. VAT' : 'no VAT') : kindOf(l.i)}${blNo.has(l.i.id) ? ' · ' + blNo.get(l.i.id) : ''}${(l.buy ? isGroup(l.from) : isGroup(l.to)) ? ' · group' : ''}</span></td><td class="actions"><button class="btn sm danger ${ui.armed === 'del-' + l.i.id ? 'arm' : ''}" data-act="del-inv" title="Delete this invoice (its purchase and its sale)${l.i.status === 'confirmed' ? '; its amount goes back into the plan' : ''}">${ui.armed === 'del-' + l.i.id ? 'Click again' : 'Delete'}</button></td></tr>`).join('')}
+            <td class="num">${fmt(l.amt)}<span class="kind">${l.buy ? (l.i.costVat ? 'incl. VAT' : buyTaxOf(l.i) === 'Reverse charge' ? 'reverse charge' : 'no VAT') : kindOf(l.i) + (taxOf(l.i) === 'Reverse charge' ? ' · reverse charge' : '')}${blNo.has(l.i.id) ? ' · ' + blNo.get(l.i.id) : ''}${(l.buy ? isGroup(l.from) : isGroup(l.to)) ? ' · group' : ''}</span></td><td class="actions"><button class="btn sm danger ${ui.armed === 'del-' + l.i.id ? 'arm' : ''}" data-act="del-inv" title="Delete this invoice (its purchase and its sale)${l.i.status === 'confirmed' ? '; its amount goes back into the plan' : ''}">${ui.armed === 'del-' + l.i.id ? 'Click again' : 'Delete'}</button></td></tr>`).join('')}
           </tbody></table></div>`;
       }
       h += `</div>`;
@@ -1723,9 +1836,9 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
       const f = q[0], z = q[q.length - 1], pr = f.qty ? r2((+f.costNet || 0) / +f.qty) : null;
       const goods = (i) => (i.product && i.product !== f.product ? row('Goods', esc(i.product)) : '');   // the trade's goods are in its heading
       const buyEdge = edge(f.costVat ? 'VAT' : 'BUY', 1, 'Purchase', f.costVat ? 'VAT invoice' : buyTaxOf(f).toLowerCase(), f, f.costGross,
-        row('Date', dLabel(f.purchaseDate)) + goods(f) + qtyRate(f, pr) + (f.costVat ? row('Net', fmt(f.costNet, 2)) + row('VAT 5%', fmt(f.costVat, 2)) : '') + row('Paid by', `${dLabel(f.payBy)} <span class="muted">· ${fmt(f.purchaseCredit)} d</span>`));
+        row('Date', dLabel(f.purchaseDate)) + goods(f) + qtyRate(f, pr) + (f.costVat ? row('Net', fmt(f.costNet, 2)) + row('VAT 5%', fmt(f.costVat, 2)) : buyTaxOf(f) === 'Reverse charge' ? row('Reverse charge', `we account for VAT ${fmt(r2(f.costNet * state.plannerSettings.vatRate), 2)}`) : '') + row('Paid by', `${dLabel(f.payBy)} <span class="muted">· ${fmt(f.purchaseCredit)} d</span>`));
       const sale = (i, k) => edge(i.channel, k + 2, 'Sale', `${kindOf(i)} · ${taxOf(i).toLowerCase()}`, i, i.gross,
-        row('Date', dLabel(i.date)) + (i.invNo ? row('Invoice', esc(i.invNo)) : '') + goods(i) + qtyRate(i, i.rate) + (i.vat ? row('Net', fmt(i.net, 2)) + row('VAT 5%', fmt(i.vat, 2)) : '')
+        row('Date', dLabel(i.date)) + (i.invNo ? row('Invoice', esc(i.invNo)) : '') + goods(i) + qtyRate(i, i.rate) + (i.vat ? row('Net', fmt(i.net, 2)) + row('VAT 5%', fmt(i.vat, 2)) : taxOf(i) === 'Reverse charge' ? row('Reverse charge', `buyer accounts for VAT ${fmt(r2(i.net * state.plannerSettings.vatRate), 2)}`) : '')
         + row('Collected by', `${dLabel(i.collectBy)} <span class="muted">· ${fmt(i.creditDays)} d</span>`) + (blNo.has(i.id) ? row('Bill of lading', blNo.get(i.id)) : ''));
       const keep = (i) => {
         const g = (+i.net || 0) - (+i.costNet || 0), per = i.qty ? g / +i.qty : null;
@@ -2228,9 +2341,84 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
     });
     return { rows: nRows, products: agg.size, cos: cos.size, skipCur };
   }
+  // Product list workbook ("product list of all companies"): tables with Category and Product, either per company (a Company
+  // column, or "Company: name" above the table) - what that company deals in - or with Zero rating / Reverse charge columns
+  // (the UAE VAT rules of each product). A table without a Company column holds the rules and wins over per-company rows.
+  function readProductBook(sh) {
+    const lc = (v) => String(v == null ? '' : v).toLowerCase().replace(/\s+/g, ' ').trim();
+    const yes = (v) => /^(y|yes|true|1)$/i.test(String(v == null ? '' : v).trim());
+    const tax = {}, deals = {}, units = {}, cats = {};
+    const addDeal = (co, cat, prod, unit) => {
+      const name = String(co || '').trim(), p = String(prod || '').trim(), k = nkey(name); if (!k || !p) return;
+      const d = deals[k] || (deals[k] = { name, products: [] });
+      if (!d.products.some((x) => pk(x) === pk(p))) d.products.push(p);
+      if (cat && !cats[pk(p)]) cats[pk(p)] = String(cat).trim();
+      if (unit && !units[pk(p)]) units[pk(p)] = unit;
+    };
+    const setTax = (cat, prod, zr, rc, basis, rules) => {
+      const p = String(prod || '').trim(), k = pk(p); if (!k || (tax[k] && tax[k].rules && !rules)) return;
+      tax[k] = { name: p, cat: String(cat || '').trim(), zr: yes(zr), rc: yes(rc), basis: String(basis || '').trim(), rules: !!rules };
+    };
+    let found = false;
+    Object.values(sh).forEach((rows) => {
+      const hi = rows.findIndex((r) => r.some((v) => lc(v) === 'product') && r.some((v) => lc(v) === 'category') && !r.some((v) => /^(rate|price|unit price)$/.test(lc(v))));
+      if (hi < 0) return;
+      const H = rows[hi].map(lc), at = (n) => H.findIndex((h) => h.startsWith(n));
+      const iCo = H.indexOf('company'), iCat = H.indexOf('category'), iP = H.indexOf('product'), iZ = at('zero rat'), iR = at('reverse charge'), iB = H.indexOf('basis'), iU = at('unit');
+      let own = ''; rows.slice(0, hi).forEach((r) => { const j = r.findIndex((v) => /^company\b/i.test(String(v || '').trim())); if (j >= 0 && r[j + 1]) own = String(r[j + 1]).trim(); });
+      if (iCo < 0 && !own && (iZ < 0 || iR < 0)) return;
+      found = true;
+      let last = '';
+      rows.slice(hi + 1).forEach((r) => {
+        const prod = r[iP]; if (!prod || !String(prod).trim()) return;
+        const co = iCo >= 0 ? String(r[iCo] || '').trim() || last : own; last = co;
+        const unit = iU >= 0 ? normUnit(String(r[iU] || '').replace(/\*/g, '')) : '';
+        if (co) addDeal(co, r[iCat], prod, unit);
+        if (iZ >= 0 && iR >= 0) setTax(r[iCat], prod, r[iZ], r[iR], iB >= 0 ? r[iB] : '', iCo < 0 && !own);
+      });
+    });
+    return found && Object.keys(deals).length + Object.keys(tax).length ? { tax, deals, units, cats } : null;
+  }
+  // a rate for a product new to a company: the same product elsewhere (this company first), or a product whose name holds
+  // all the words of this one or the other way round ("LME Registered Grade A Copper Cathodes" ~ "Copper Cathodes"), same unit
+  function rateLike(coId, name, unit) {
+    const k = pk(name), W = new Set(pwords(name).filter((t) => t.length >= 3)), has = (p) => +p.rate > 0 && (!unit || !p.unit || normUnit(p.unit) === unit);
+    const near = (p) => { const V = new Set(pwords(p.name).filter((t) => t.length >= 3)), [a, b] = W.size <= V.size ? [W, V] : [V, W]; return a.size >= 2 && [...a].every((t) => b.has(t)); };
+    const by = (f) => state.productList.find((p) => p.co === coId && has(p) && f(p)) || state.productList.find((p) => has(p) && f(p));
+    return by((p) => pk(p.name) === k) || by(near) || null;
+  }
+  function applyProductBook(b, file) {
+    // VAT treatments set by hand in the app stay for products this file does not cover
+    Object.entries(state.prodBook.tax || {}).forEach(([k, t]) => { if (t.manual && !b.tax[k]) b.tax[k] = t; });
+    state.prodBook = { tax: b.tax, deals: b.deals, file: file.name, at: TODAY };
+    dealsMemo.clear(); dealSets.clear();
+    let cos = 0, nNew = 0, nRate = 0;
+    state.groupCos.forEach((c) => {
+      state.productList.forEach((p) => { if (p.co === c.id) p.listed = false; });
+      const e = dealsEntry(c.name); if (!e) return; cos++;
+      e.products.forEach((name) => {
+        const k = pk(name);
+        let p = state.productList.find((x) => x.co === c.id && pk(x.name) === k);
+        if (!p) {
+          const u = b.units[k] || '', r = rateLike(c.id, name, u); nNew++; if (r) nRate++;
+          p = { id: uid(), co: c.id, name, unit: u || (r && r.unit) || '', rate: r ? r.rate : null, buyRate: r ? r.buyRate || null : null, qty: r ? r.qty || null : null, channels: [], src: 'Product list',
+            rateFrom: r ? `rate of ${r.name}${r.co === c.id ? '' : ', ' + short(coName(r.co))}` : '' };
+          state.productList.push(p);
+        }
+        p.listed = true; p.category = b.cats[k] || p.category || ''; if (!p.unit && b.units[k]) p.unit = b.units[k];
+      });
+    });
+    // products of an earlier product list that this one no longer has
+    state.productList = state.productList.filter((p) => !(p.src === 'Product list' && !p.listed));
+    const T = Object.values(b.tax), nRc = T.filter((t) => t.rc).length, nZr = T.filter((t) => t.zr).length;
+    const noRule = [...new Set(Object.values(b.deals).flatMap((d) => d.products).map((n) => pk(n)))].filter((k) => !b.tax[k]);
+    save(); render();
+    toast(`Product list: ${Object.keys(b.deals).length} companies and their products; ${T.length} products with VAT rules (${nRc} reverse charge, ${nZr} zero rated)${noRule.length ? `, ${noRule.length} without a rule (5% assumed)` : ''}. ${cos} group companies now plan only their listed products${nNew ? `; ${nNew - nRate} of ${nNew} new products need a rate` : ''}. Make the plan again to use it.`);
+  }
   async function importProducts() {
     const file = await pickFile('.xlsx,.xls,.csv'); if (!file) return;
     const ps = await readSheets(file, PS_TAB);
+    if (!Object.keys(ps).length) { const b = readProductBook(await readSheets(file)); if (b) { applyProductBook(b, file); return; } }
     if (Object.keys(ps).length) {
       const r = readPSRegister(Object.values(ps)[0]);
       if (!r) { toast('The P&S register tab has no Company / Supplier / Buyer header row.'); return; }
@@ -2451,6 +2639,13 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
     if (d.bank != null) { ui.bank.lines[+d.bank].ok = t.checked; return; }
     if (d.m) { const m = state.partyMap.find((x) => x.id === tr.dataset.id); m[d.m] = d.m === 'creditDays' ? num(t.value) : t.value.trim(); if (d.m === 'region' && !m.country) m.country = t.value === 'UAE' ? 'UAE' : t.value === 'HK' ? 'Hong Kong' : ''; save(); render(); return; }
     if (d.p) { const p = state.productList.find((x) => x.id === tr.dataset.pid); p[d.p] = d.p === 'rate' ? num(t.value) : t.value; save(); return; }
+    if (d.ptax) {   // VAT treatment of a product, for every company
+      const p = state.productList.find((x) => x.id === tr.dataset.pid); if (!p) return;
+      const k = pk(p.name), o = state.prodBook.tax[k] || { name: p.name, cat: p.category || '', basis: '' };
+      state.prodBook.tax[k] = Object.assign({}, o, { zr: t.value === 'zr', rc: t.value === 'rc', manual: true, basis: (o.basis ? o.basis + ' ' : '') + `(set to ${t.value === 'zr' ? 'zero rated' : t.value === 'rc' ? 'reverse charge' : 'standard 5%'} in the app, ${dLabel(TODAY)})` });
+      state.invPlan.forEach((i) => { if (i.status === 'suggested' && !i.manual && !i.chain && !regLocked(i) && pk(i.product) === k) priceInvoice(i); });
+      save(); render(); toast(`${p.name}: ${taxLabel(state.prodBook.tax[k])} for every company; planned invoices of it are repriced.`); return;
+    }
     if (d.sx) { state.plannerSettings[d.sx] = t.value; save(); render(); toast('Press "Make the plan" to re-plan the chains.'); return; }
     if (d.s) { let v = num(t.value); if (v == null) return; if (d.pct) v = v / 100; state.plannerSettings[d.s] = d.s === 'year' || d.s === 'blShare' || d.s === 'blDays' || d.s === 'chainGap' ? Math.max(d.s === 'blDays' ? 0 : 1, Math.round(v)) : v; if (d.s === 'leadDays' || d.s === 'cashGap') { state.invPlan.filter((i) => i.status === 'suggested').forEach(schedule); state.groupCos.forEach((c) => respace(c.id)); } save(); render(); return; }
     if (d.grp) { const nm = tr.dataset.vk; if (t.value) makeGroup(nm); else unmakeGroup(nm); return; }
