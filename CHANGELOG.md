@@ -17,10 +17,10 @@ The version on screen (sidebar, under the app name) is the one in `app/version.j
   weekly purchase targets and product rates from the registers use each company's margin.
 
 ## v2.22.0 – 28 Dec 2026
-- Group trades have both sides. When a planned invoice buys from another group company (A buys from Caps Lock), Caps
-  Lock's sale to A is planned too, with Caps Lock's own purchase from an outside supplier; when one sells to a group
+- Group trades have both sides. When a planned invoice buys from another group company (A buys from Blue Sky), Blue
+  Sky's sale to A is planned too, with Blue Sky's own purchase from an outside supplier; when one sells to a group
   company, that company's purchase and onward sale are planned. The added invoice follows the original (same goods,
-  quantity, amount, VAT and date; A pays on the day Caps Lock collects) and counts towards Caps Lock's projection: its
+  quantity, amount, VAT and date; A pays on the day Blue Sky collects) and counts towards Blue Sky's projection: its
   other planned invoices shrink to make room, and when the original is deleted or changed the linked side goes and its
   amount goes back into the plan. It is marked "Group side of …" and can only be changed through the original.
 - Flow diagram (Invoice planning): every trade drawn end to end, from the outside supplier through each group company to
