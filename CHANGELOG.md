@@ -2,6 +2,13 @@
 
 The version on screen (sidebar, under the app name) is the one in `app/version.js`. Every release is tagged `vX.Y.Z` in git.
 
+## v2.24.0 – 29 Dec 2026
+- Any buyer or supplier can be made one of our group companies: "Make group company" under it on the Buyer–supplier
+  mapping tab, or Group company = Yes on the VAT registration tab. Its side of trades with the other group companies
+  is planned straight away; its own buyers, suppliers and 2026 sales are added as for any group company. Group
+  company = No takes it back, as long as it has no buyers or suppliers of its own and no confirmed invoices
+  (otherwise: Delete company). In the mapping, "group company ›" opens that company.
+
 ## v2.23.0 – 29 Dec 2026
 - Planning settings are per company (table at the bottom of Invoice planning): GP margin, typical VAT / BL / HK-HK
   invoice, size variation, default credit days for sales and purchases, days bought before sold, and the gap between

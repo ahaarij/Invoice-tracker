@@ -1315,6 +1315,27 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
   }
   const empty = (h, p, btn) => `<div class="card empty">${I.doc.replace('<svg', '<svg class="big"')}<h3>${h}</h3><p>${p}</p>${btn || ''}</div>`;
 
+  // ---- make a buyer or supplier one of our group companies (or take that back). A new group company starts with no
+  // buyers, suppliers or 2026 sales: add them (mapping, Projection) to plan its own invoices. Its side of trades with
+  // the other group companies (they buy from it, or sell to it) is planned straight away.
+  function makeGroup(name) {
+    name = String(name || '').trim(); if (!name) return null;
+    if (isGroup(name)) { toast(`${short(name)} is already a group company.`); return null; }
+    const c = { id: uid(), name, tin: '', frozen: false, isNew: true };
+    state.groupCos.push(c); state.groupCos.sort((a, b) => a.name.localeCompare(b.name));
+    save(); render();
+    toast(`${short(name)} is now a group company. Its side of trades with the group is planned; add its own buyers and suppliers (Buyer–supplier mapping) and its ${state.plannerSettings.year - 1} sales (Projection) to plan the rest.`);
+    return c;
+  }
+  function unmakeGroup(name) {
+    const c = state.groupCos.find((x) => ekey(x.name) === ekey(name)); if (!c) return;
+    const own = state.partyMap.some((m) => m.co === c.id), conf = state.invPlan.some((i) => i.co === c.id && (i.status === 'confirmed' || i.manual));
+    if (own || conf) { toast(`${short(c.name)} has ${own ? 'its own buyers and suppliers' : 'confirmed invoices'}. Delete it on the Buyer–supplier mapping tab (Delete company) if it is really not a group company.`); render(); return; }
+    state.groupCos = state.groupCos.filter((x) => x !== c);
+    state.invPlan = state.invPlan.filter((i) => i.co !== c.id);
+    delete state.projection27.cos[c.id];
+    save(); render(); toast(`${short(c.name)} is no longer a group company.`);
+  }
   // ---------------------------------------------------------------- view: mapping
   function viewMapping() {
     if (!state.groupCos.length) return empty('No mapping loaded yet', 'Load the buyer–supplier mapping workbook (tab "Final Mapping List").', '<button class="btn pri" data-act="import-map">Load mapping workbook</button>');
@@ -1351,7 +1372,7 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
         h += `<tr class="${cls}" data-id="${m.id}"><td><select data-m="role" ${dis}><option value="B" ${m.role === 'B' ? 'selected' : ''}>Buyer</option><option value="S" ${m.role === 'S' ? 'selected' : ''}>Supplier</option></select></td>
           <td><select data-m="region" ${dis}>${REG.map((r) => `<option ${m.region === r ? 'selected' : ''}>${r}</option>`).join('')}</select></td>
           <td><input data-m="country" value="${esc(m.country)}" ${dis} style="width:100px"></td>
-          <td><input data-m="party" value="${esc(m.party)}" list="parties" ${dis}>${fl.map((x) => `<span class="flag ${x.lvl}">${esc(x.msg)}</span>`).join('')}${isGroup(m.party) ? '<span class="flag info">group company</span>' : ''}</td>
+          <td><input data-m="party" value="${esc(m.party)}" list="parties" ${dis}>${fl.map((x) => `<span class="flag ${x.lvl}">${esc(x.msg)}</span>`).join('')}${isGroup(m.party) ? (() => { const g = state.groupCos.find((x) => ekey(x.name) === ekey(m.party)); return `<a href="#" class="flag info" data-ui-set="co=${g.id}" title="Open ${esc(g.name)}">group company ›</a>`; })() : m.party ? `<button class="linkbtn" data-act="make-group" title="Make ${esc(m.party)} one of our group companies">Make group company</button>` : ''}</td>
           <td><input data-m="product" value="${esc(m.product)}" ${dis}></td><td><input data-m="contact" value="${esc(m.contact)}" ${dis}></td>
           <td><input type="number" data-m="creditDays" value="${esc(m.creditDays)}" placeholder="${role === 'B' ? cset(m.co).saleCredit : cset(m.co).purchaseCredit}" ${dis} style="width:80px;min-width:70px"></td>
           <td class="small muted wrap">${esc(m.basis || '')}</td><td>${locked ? '' : `<button class="btn icon danger" data-act="del-row" title="Remove row">${I.x}</button>`}</td></tr>`;
@@ -1860,7 +1881,7 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
     h += `<div class="toolbar"><div class="seg">${[['all', 'All'], ['no', 'Not allocated'], ['group', 'Group companies'], ['used', 'Used in the mapping']].map(([k, l]) => `<button data-ui-set="vatFilter=${k}" class="${ui.vatFilter === k ? 'on' : ''}">${l}</button>`).join('')}</div></div>`;
     const list = rows.filter((r) => ui.vatFilter === 'no' ? r.vat !== 'YES' : ui.vatFilter === 'group' ? r.group : ui.vatFilter === 'used' ? r.uses > 0 : true);
     h += `<div class="card"><div class="tw"><table><thead><tr><th>UAE company</th><th>VAT registered</th><th>CT registered</th><th>Group company</th><th class="num">Used by</th><th>Invoice allocation</th><th>Remarks (master data)</th></tr></thead><tbody>
-      ${list.map((r) => `<tr data-vk="${esc(r.name)}"><td>${esc(r.name)}</td><td><select data-vat="vat">${['YES', 'NO', ''].map((x) => `<option value="${x}" ${r.vat === x ? 'selected' : ''}>${YN(x)}</option>`).join('')}</select></td><td><select data-vat="ct" aria-label="CT registered">${['YES', 'NO', ''].map((x) => `<option value="${x}" ${r.ct === x ? 'selected' : ''}>${YN(x)}</option>`).join('')}</select></td><td>${r.group ? '<span class="badge b-acc">Group</span>' : ''}</td><td class="num">${r.uses || ''}</td>
+      ${list.map((r) => `<tr data-vk="${esc(r.name)}"><td>${esc(r.name)}</td><td><select data-vat="vat">${['YES', 'NO', ''].map((x) => `<option value="${x}" ${r.vat === x ? 'selected' : ''}>${YN(x)}</option>`).join('')}</select></td><td><select data-vat="ct" aria-label="CT registered">${['YES', 'NO', ''].map((x) => `<option value="${x}" ${r.ct === x ? 'selected' : ''}>${YN(x)}</option>`).join('')}</select></td><td><select data-grp="1" aria-label="Group company: ${esc(r.name)}"><option value="1" ${r.group ? 'selected' : ''}>Yes</option><option value="" ${r.group ? '' : 'selected'}>No</option></select></td><td class="num">${r.uses || ''}</td>
         <td>${r.vat === 'YES' ? `<span class="badge b-good">${I.check}Allocated</span>` : `<span class="badge b-bad">Not allocated</span>`}</td><td class="wrap small muted">${esc(r.listed ? r.remarks : 'Not in the UAE master data')}</td></tr>`).join('') || '<tr><td colspan="7" class="muted">Nothing to show.</td></tr>'}
       </tbody></table></div></div>`;
     return h;
@@ -2214,6 +2235,7 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
       lock() { const c = coById(ui.co); if (ui.unlocked[c.id]) { delete ui.unlocked[c.id]; render(); return; } if (!arm('unlock')) return; ui.unlocked[c.id] = true; render(); toast('Unlocked for this session. This list was finalized by management.'); },
       freeze() { const c = coById(ui.co); if (c.frozen && !arm('unfreeze')) return; c.frozen = !c.frozen; delete ui.unlocked[c.id]; save(); render(); },
       'add-row'() { state.partyMap.push({ id: uid(), co: ui.co, role: t.dataset.role, region: 'UAE', country: 'UAE', party: '', contact: '', product: '', basis: 'Added by hand', creditDays: null }); save(); render(); },
+      'make-group'() { const m = state.partyMap.find((x) => x.id === tr.dataset.id); if (m) makeGroup(m.party); },
       'del-row'() { state.partyMap = state.partyMap.filter((m) => m.id !== tr.dataset.id); save(); render(); },
       'add-prod'() { state.productList.push({ id: uid(), co: ui.co, name: 'New product', unit: 'MT', rate: null, category: '' }); save(); render(); },
       'del-prod'() { state.productList = state.productList.filter((p) => p.id !== tr.dataset.pid); save(); render(); },
@@ -2285,6 +2307,7 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
     if (d.p) { const p = state.productList.find((x) => x.id === tr.dataset.pid); p[d.p] = d.p === 'rate' ? num(t.value) : t.value; save(); return; }
     if (d.sx) { state.plannerSettings[d.sx] = t.value; save(); render(); toast('Press "Make the plan" to re-plan the chains.'); return; }
     if (d.s) { let v = num(t.value); if (v == null) return; if (d.pct) v = v / 100; state.plannerSettings[d.s] = d.s === 'year' || d.s === 'blShare' || d.s === 'blDays' || d.s === 'chainGap' ? Math.max(d.s === 'blDays' ? 0 : 1, Math.round(v)) : v; if (d.s === 'leadDays' || d.s === 'cashGap') { state.invPlan.filter((i) => i.status === 'suggested').forEach(schedule); state.groupCos.forEach((c) => respace(c.id)); } save(); render(); return; }
+    if (d.grp) { const nm = tr.dataset.vk; if (t.value) makeGroup(nm); else unmakeGroup(nm); return; }
     if (d.vat) { const nm = t.closest('tr').dataset.vk; let v = vatRec(nm); if (!v) { v = { id: uid(), name: nm, vat: '', ct: '', remarks: 'Added in the app' }; state.vatReg.push(v); } v[d.vat === 'ct' ? 'ct' : 'vat'] = t.value; save(); render(); return; }
     if (d.b) { const nm = t.closest('tr').dataset.bk; let b = bankRec(nm); if (!b) { b = { id: uid(), name: nm }; state.bankAccts.push(b); } b[d.b] = d.b === 'iban' ? t.value.replace(/\s+/g, '').toUpperCase() : t.value.trim(); save(); render(); return; }
     if (d.mix) { state.plannerSettings.mix[d.mix] = num(t.value) || 0; save(); render(); return; }
