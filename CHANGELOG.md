@@ -2,6 +2,15 @@
 
 The version on screen (sidebar, under the app name) is the one in `app/version.js`. Every release is tagged `vX.Y.Z` in git.
 
+## v2.25.0 – 29 Dec 2026
+- BL chains earn per unit, rising along the chain: the first company keeps AED 85 per unit, each next one 5 more (90,
+  95, 100, 105). Both numbers can be changed on the Bills of lading card (press Make the plan after). The first company
+  buys at the product's bought-at rate (or its rate); chain totals stay the same. Goods without a rate still use each
+  company's GP margin, and changing a company's margin leaves a per-unit chain as it is.
+- Flow diagram redesigned: a legend (group company, outside party, invoice colours), each invoice numbered in order
+  with its total in large type, "keeps" shown per unit as well as in AED and %, bought / sold / group keeps in the
+  header, and long chains scroll inside their card instead of running off the page.
+
 ## v2.24.1 – 29 Dec 2026
 - "Reload to update" really updates: it fetches the app's files again past every cache before reloading. The page
   also asks for each release's files by their own address (app.js?v=2.24.1), so a browser or Cloudflare can no

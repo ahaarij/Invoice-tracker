@@ -337,29 +337,49 @@ tr[hidden] { display: none; }
 th small.thnote { display: block; font-weight: 400; font-size: 10.5px; color: var(--ink3); }
 
 /* ---- flow diagram (Invoice planning) ---- */
-.flows { display: grid; gap: 12px; margin-top: 14px; }
-.fl { border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px 10px; }
-.fl-h { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; margin-bottom: 10px; }
-.fl-h .r { margin-left: auto; color: var(--ink2); font-variant-numeric: tabular-nums; }
-.fl-h .r b { color: var(--good); }
-.flow { display: flex; align-items: center; overflow-x: auto; padding-bottom: 6px; }
-.fn { flex: none; width: 142px; border-radius: 10px; padding: 9px 11px; background: var(--fill2); border: 1px solid var(--line2); }
-.fn.grp { background: var(--accent2); border-color: transparent; }
-.fn.dim { opacity: .75; }
-.fn-k { font-size: 10px; text-transform: uppercase; letter-spacing: .05em; color: var(--ink3); font-weight: 600; }
-.fn-n { font-weight: 600; margin-top: 2px; line-height: 1.25; overflow-wrap: anywhere; }
-.fn-m { font-size: 11.5px; color: var(--good); margin-top: 4px; font-variant-numeric: tabular-nums; }
-.fe { --c: var(--ink3); flex: none; width: 222px; position: relative; padding: 0 16px 0 10px; }
-.fe::before { content: ''; position: absolute; left: 0; right: 6px; top: 50%; height: 2px; margin-top: -1px; background: var(--c); }
-.fe::after { content: ''; position: absolute; right: 0; top: 50%; margin-top: -5px; border-left: 9px solid var(--c); border-top: 5px solid transparent; border-bottom: 5px solid transparent; }
-.fe.VAT { --c: var(--ring-vat); } .fe.BL { --c: var(--ring-bl); } .fe.HK { --c: var(--ring-hk); }
-.fe-card { position: relative; background: var(--card); border: 1px solid var(--line); border-top: 3px solid var(--c); border-radius: 9px; padding: 7px 9px 8px; font-size: 11.5px; }
-.fe-top { display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-bottom: 4px; }
+.flows { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; margin-top: 14px; }
+.fleg { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; margin-top: 12px; padding: 9px 12px; border-radius: 10px; background: var(--fill2); font-size: 12px; color: var(--ink2); }
+.fleg > span { display: inline-flex; align-items: center; gap: 6px; }
+.fleg .muted { flex-basis: 100%; font-size: 11.5px; }
+.fleg .sw { width: 14px; height: 14px; border-radius: 4px; }
+.fleg .sw.grp { background: var(--accent2); border: 1px solid var(--accent); }
+.fleg .sw.out { background: var(--card); border: 1px dashed var(--ink3); }
+.fleg .ln { width: 22px; height: 4px; border-radius: 2px; background: var(--c); }
+.fl { min-width: 0; border: 1px solid var(--line); border-radius: 14px; overflow: hidden; }
+.fl-h { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; justify-content: space-between; padding: 11px 16px; background: var(--fill2); border-bottom: 1px solid var(--line2); }
+.fl-t { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; min-width: 0; }
+.fl-t > b { font-size: 14px; }
+.fl-s { display: flex; flex-wrap: wrap; gap: 6px; font-variant-numeric: tabular-nums; }
+.fl-s span { padding: 3px 10px; border-radius: 999px; background: var(--card); border: 1px solid var(--line2); color: var(--ink2); font-size: 12px; white-space: nowrap; }
+.fl-s b { color: var(--ink); font-weight: 600; }
+.fl-s .k { background: var(--goodbg); border-color: transparent; color: var(--good); }
+.fl-s .k b { color: var(--good); }
+.fl-s .k i { font-style: normal; opacity: .8; }
+.flow { display: flex; align-items: center; overflow-x: auto; padding: 16px 16px 14px; scrollbar-width: thin; }
+.fn { flex: none; width: 156px; border-radius: 12px; padding: 10px 12px; background: var(--card); border: 1px dashed var(--ink3); }
+.fn.grp { background: var(--accent2); border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent); }
+.fn.dim { opacity: .7; }
+.fn-k { font-size: 10px; text-transform: uppercase; letter-spacing: .06em; color: var(--ink3); font-weight: 600; }
+.fn.grp .fn-k { color: var(--accent); }
+.fn-n { font-weight: 600; margin-top: 3px; line-height: 1.25; overflow-wrap: anywhere; }
+.fn-m { margin-top: 8px; padding: 5px 8px; border-radius: 8px; background: var(--goodbg); color: var(--good); font-size: 11.5px; line-height: 1.35; font-variant-numeric: tabular-nums; }
+.fn-m b { display: block; font-weight: 650; }
+.fn-m span { opacity: .85; }
+.fe { --c: var(--ink3); flex: none; width: 236px; position: relative; padding: 0 18px 0 12px; }
+.fe::before { content: ''; position: absolute; left: 0; right: 8px; top: 50%; height: 3px; margin-top: -1.5px; border-radius: 2px; background: var(--c); }
+.fe::after { content: ''; position: absolute; right: 0; top: 50%; margin-top: -6px; border-left: 11px solid var(--c); border-top: 6px solid transparent; border-bottom: 6px solid transparent; }
+.fe.VAT, .ln.VAT { --c: var(--ring-vat); } .fe.BL, .ln.BL { --c: var(--ring-bl); } .fe.HK, .ln.HK { --c: var(--ring-hk); } .fe.BUY, .ln.BUY { --c: var(--ink3); }
+.fe-card { position: relative; background: var(--card); border: 1px solid var(--line); border-top: 3px solid var(--c); border-radius: 10px; padding: 8px 10px 9px; font-size: 11.5px; box-shadow: 0 1px 3px rgba(0, 0, 0, .06); }
+.fe-top { display: flex; align-items: center; gap: 7px; }
+.fe-n { flex: none; width: 20px; height: 20px; border-radius: 50%; background: var(--c); color: #fff; font-size: 11px; font-weight: 700; display: grid; place-items: center; }
+.fe-t { display: flex; flex-direction: column; min-width: 0; line-height: 1.2; flex: 1; }
+.fe-t b { font-size: 12px; }
+.fe-t span { color: var(--ink2); font-size: 11px; }
 .fe-top .badge { font-size: 10px; padding: 1px 6px; }
-.fe-row { display: flex; justify-content: space-between; gap: 10px; line-height: 1.55; }
+.fe-amt { font-size: 15px; font-weight: 650; margin: 6px 0 5px; padding-bottom: 5px; border-bottom: 1px solid var(--line2); font-variant-numeric: tabular-nums; letter-spacing: -.01em; }
+.fe-row { display: flex; justify-content: space-between; gap: 10px; line-height: 1.6; }
 .fe-row span { color: var(--ink2); white-space: nowrap; }
 .fe-row b { font-weight: 500; text-align: right; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-.fe-row b b { font-weight: 650; }
 .fe-row b .muted { font-weight: 400; }
 .linkbtn { display: block; margin-top: 2px; padding: 0 0 0 7px; border: 0; background: none; color: var(--accent); font: inherit; font-size: 11px; cursor: pointer; }
 .linkbtn:hover { text-decoration: underline; }
