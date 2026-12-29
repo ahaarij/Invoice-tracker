@@ -2,6 +2,12 @@
 
 The version on screen (sidebar, under the app name) is the one in `app/version.js`. Every release is tagged `vX.Y.Z` in git.
 
+## v2.27.0 – 29 Dec 2026
+- Weekly invoice register: the same workbook as the period export (Summary, Invoices, Invoice detail, BLs needed, BLs by
+  company, By week) for one week, Monday to Sunday, to send on Friday for the week after. Simple list → "Weekly invoice
+  register": pick the week (next week is chosen) and Export week. Its targets are each company's sales target for that
+  week, as on Weekly targets.
+
 ## v2.26.0 – 29 Dec 2026
 - Every invoice is one of three kinds in the Excel invoice book: VAT (5%), Zero rated, or Out of scope (HK to HK and
   Export (BL): the goods never come into the UAE). Purchases too: VAT, Zero rated (bought from a zero-rated group

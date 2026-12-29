@@ -337,6 +337,8 @@ tr[hidden] { display: none; }
 th small.thnote { display: block; font-weight: 400; font-size: 10.5px; color: var(--ink3); }
 
 /* ---- flow diagram (Invoice planning) ---- */
+.wkreg { gap: 10px; align-items: center; flex-wrap: wrap; margin: 4px 0 14px; padding: 9px 12px; border-radius: 10px; background: var(--fill2); }
+.wkreg select { width: auto; }
 .flows { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; margin-top: 14px; }
 .fleg { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; margin-top: 12px; padding: 9px 12px; border-radius: 10px; background: var(--fill2); font-size: 12px; color: var(--ink2); }
 .fleg > span { display: inline-flex; align-items: center; gap: 6px; }

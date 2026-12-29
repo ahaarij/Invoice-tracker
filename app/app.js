@@ -397,8 +397,10 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
     return sh;
   }
   // invoice workbook: Summary, Invoices (from → to, as on screen), Invoice detail, By week
-  function exportInvoiceBook() {
-    const range = periodRange(ui.period), cosL = scopeCos(), cos = new Set(cosL.map((c) => c.id)), label = periodLabel(ui.period);
+  // the invoice book of the period chosen at the top, or (wk = a Monday) of that one week: the weekly register, sent
+  // on Friday for the week after
+  function exportInvoiceBook(oneWk) {
+    const range = oneWk ? [oneWk, addDays(oneWk, 6)] : periodRange(ui.period), cosL = scopeCos(), cos = new Set(cosL.map((c) => c.id)), label = oneWk ? `Week of ${dLabel(oneWk)}` : periodLabel(ui.period);
     const KIND = { VAT: 'VAT invoice', BL: 'Export (BL)', HK: 'HK to HK' }, scope = cosL.length === 1 ? cosL[0].name : `${cosL.length} companies`;
     const span = `${dLabel(range[0])} – ${dLabel(range[1])}`, made = `Prepared ${dLabel(TODAY)} by E-Invoicing Planner v${window.APP_VERSION || ''}`;
     const lines = [];
@@ -409,8 +411,8 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
     });
     lines.sort((a, b) => coName(a.i.co).localeCompare(coName(b.i.co)) || a.d.localeCompare(b.d) || (a.buy === b.buy ? 0 : a.buy ? -1 : 1));
     const sales = state.invPlan.filter((i) => cos.has(i.co) && inRange(i.date, range)).sort((a, b) => coName(a.co).localeCompare(coName(b.co)) || a.date.localeCompare(b.date));
-    const target = (c) => (allocOk(c.id) ? projFor(c.id, null, ui.period) || 0 : 0);
-    const B = XL.book(`Invoice plan, ${label}`), st = (s) => ({ Confirmed: { b: 1, color: XS.GREEN }, Planned: { color: XS.AMBER, i: 1 } })[s];
+    const target = (c) => (allocOk(c.id) ? (oneWk ? weekTarget(c.id, oneWk) : projFor(c.id, null, ui.period) || 0) : 0);
+    const T0 = oneWk ? 'Weekly invoice register' : 'Invoice plan', B = XL.book(`${T0}, ${label}`), st = (s) => ({ Confirmed: { b: 1, color: XS.GREEN }, Planned: { color: XS.AMBER, i: 1 } })[s];
     const status = (i) => (i.status === 'confirmed' ? 'Confirmed' : 'Planned');
 
     // ---- Summary: headline figures, then one row per company
@@ -419,8 +421,8 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
       return [c.name, P.length, r2(P.reduce((a, l) => a + l.amt, 0)), Sx.length, r2(Sx.reduce((a, l) => a + l.amt, 0)), r2(net), r2(t), t ? net / t : null, Sx.filter((l) => l.i.status === 'confirmed').length, Sx.filter((l) => l.i.status !== 'confirmed').length];
     }).filter((r) => r[1] || r[3] || r[6]);
     const sum = (k) => per.reduce((a, r) => a + (+r[k] || 0), 0);
-    const sh = B.sheet('Summary', { tab: XS.NAVY, cols: [58, 12, 20, 12, 20, 20, 20, 12, 12, 12], footer: `Invoice plan, ${label}`, zoom: 110 });
-    sh.put(0, 0, 'Invoice plan', XS.title).ht(0, 38);
+    const sh = B.sheet('Summary', { tab: XS.NAVY, cols: [58, 12, 20, 12, 20, 20, 20, 12, 12, 12], footer: `${T0}, ${label}`, zoom: 110 });
+    sh.put(0, 0, T0, XS.title).ht(0, 38);
     sh.put(1, 0, `${label}, ${span}  |  ${scope}`, { sz: 11, color: XS.NAVY });
     sh.put(2, 0, made, XS.small);
     for (let c = 0; c < 10; c++) sh.put(3, c, null, XS.rule); sh.ht(3, 6);
@@ -491,7 +493,7 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
 
     // ---- By week
     const weeks = weeksOf(range), wT = weeks.map(() => 0);
-    cosL.forEach((c) => { if (!allocOk(c.id)) return; weeklySalesTargets(c.id, ui.period).forEach((v, k) => (wT[k] += v)); });
+    cosL.forEach((c) => { if (!allocOk(c.id)) return; if (oneWk) wT[0] += weekTarget(c.id, oneWk); else weeklySalesTargets(c.id, ui.period).forEach((v, k) => (wT[k] += v)); });
     const wrows = weeks.map(([a, b], k) => {
       const W = lines.filter((l) => l.d >= a && l.d <= b), P = W.filter((l) => l.buy), Sx = W.filter((l) => !l.buy), net = Sx.reduce((x, l) => x + l.net, 0);
       return [`Week ${k + 1}`, a < range[0] ? range[0] : a, b > range[1] ? range[1] : b, P.length, r2(P.reduce((x, l) => x + l.amt, 0)), Sx.length, r2(Sx.reduce((x, l) => x + l.amt, 0)), r2(net), r2(wT[k]), wT[k] ? net / wT[k] : null, W.filter((l) => l.i.status !== 'confirmed').length];
@@ -505,7 +507,7 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
       cellStyle: (c, v) => (c === 0 ? { b: 1, color: XS.NAVY } : c === 9 && v != null ? { color: v >= 0.995 ? XS.GREEN : XS.AMBER, b: 1 } : c === 8 ? { b: 1 } : null),
       total: { label: 'Total', sum: [3, 4, 5, 6, 7, 8, 10], f: { 9: (R) => ({ f: `IF(I${R}=0,"",H${R}/I${R})`, v: 0 }) } } });
 
-    B.save(`Invoice plan ${label} ${TODAY}.xlsx`);
+    B.save(oneWk ? `Weekly invoice register ${oneWk} to ${range[1]}.xlsx` : `Invoice plan ${label} ${TODAY}.xlsx`);
     toast(`Exported: ${lines.length} invoice lines, ${sales.length} invoices.`);
   }
 
@@ -781,6 +783,12 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
   // sales target per week (net of VAT). Weeks already over keep their original target. From this week on, what is
   // still to raise is shared by weight, week by week, and anything a week already has above its share (invoices added
   // there) comes off the weeks after it.
+  // one week's sales target for a company: its share of the quarter the week mostly falls in (as on Weekly targets)
+  function weekTarget(coId, wk) {
+    const th = addDays(wk, 3); if (+th.slice(0, 4) !== +state.plannerSettings.year) return 0;
+    const q = 'Q' + Math.ceil(+th.slice(5, 7) / 3), k = weeksOf(periodRange(q)).findIndex(([a]) => a === wk);
+    return k >= 0 ? weeklySalesTargets(coId, q)[k] || 0 : 0;
+  }
   function weeklySalesTargets(coId, p) {
     const range = periodRange(p), weeks = weeksOf(range), w = weekWeights(coId, range), T = projFor(coId, null, p), W = w.reduce((a, b) => a + b, 0);
     if (!T || !W) return weeks.map(() => 0);
@@ -1599,6 +1607,9 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
     const BLs = blNeeds(cos, range, ui.week), blNo = new Map(); blPools(range).forEach((b) => b.trades.forEach((t) => blNo.set(t.id, b.no)));
     let h = `<div class="card"><div class="card-head"><div><h2>Invoices, ${periodLabel(ui.period)}</h2><p class="sub">Company by company: every purchase and every sale, from ${dLabel(range[0])}. Each line says who sends the invoice, who gets it, and how much (AED, including VAT). Grey lines are only a plan until confirmed. Product, quantity and rate fill in once the product list is loaded.</p></div>
       <div class="actions"><button class="btn pri" data-act="suggest-all">Make the plan</button><button class="btn ${ui.armed === 'confirm-simple' ? 'pri arm' : ''}" data-act="confirm-simple" ${nS ? '' : 'disabled'}>${I.check}${ui.armed === 'confirm-simple' ? 'Click again to confirm' : 'Confirm all'}</button><button class="btn danger ${ui.armed === 'clear-simple' ? 'arm' : ''}" data-act="clear-simple" ${nS ? '' : 'disabled'}>Clear plan</button><button class="btn" data-act="export-simple" ${every.length ? '' : 'disabled'}>${I.up}Export</button></div></div>
+      <div class="row wkreg"><b>Weekly invoice register</b><span class="muted">the same workbook for one week, sent on Friday for the week after</span>
+        <select data-ui="regWk" aria-label="Week">${(() => { const nx = addDays(mondayOf(TODAY), 7), sel = ui.regWk || nx; return weeksOf(periodRange('Y')).map(([a, b]) => `<option value="${a}" ${a === sel ? 'selected' : ''}>${dLabel(a)} – ${dLabel(b)}${a === nx ? ' (next week)' : a === mondayOf(TODAY) ? ' (this week)' : ''}</option>`).join(''); })()}</select>
+        <button class="btn" data-act="export-week">${I.up}Export week</button></div>
       <div class="figs simple"><div class="fig"><div class="l">Sales</div><div class="v">${cnt(every, false)}</div><div class="n">AED ${fmt(tot(every, false))}</div></div><div class="fig"><div class="l">Purchases</div><div class="v">${cnt(every, true)}</div><div class="n">AED ${fmt(tot(every, true))}</div></div><div class="fig"><div class="l">Sales target (before VAT)</div><div class="v">${fmtM(cos.reduce((a, c) => a + projFor(c.id, null, ui.period), 0))}</div><div class="n">from the Projection tab</div></div><div class="fig"><div class="l">BLs needed</div><div class="v">${fmt(BLs.T.n)}</div><div class="n">for ${fmt(BLs.T.trades)} export trades, cost AED ${fmtM(BLs.T.cost)}</div></div></div></div>`;
     // week by week: what has to be made when
     if (everyW.length) {
@@ -2238,7 +2249,8 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
       },
       'confirm-simple'() { const range = periodRange(ui.period), cos = new Set(scopeCos().map((c) => c.id)); const l = state.invPlan.filter((i) => i.status === 'suggested' && cos.has(i.co) && inRange(i.date, range)); if (!arm('confirm-simple')) return; l.forEach((i) => (i.status = 'confirmed')); save(); render(); toast(`${l.length} invoices confirmed.`); },
       'clear-simple'() { if (!arm('clear-simple')) return; const range = periodRange(ui.period), cos = new Set(scopeCos().map((c) => c.id)); state.invPlan = state.invPlan.filter((i) => !(i.status === 'suggested' && cos.has(i.co) && inRange(i.date, range))); save(); render(); },
-      'export-simple'() { exportInvoiceBook(); }, 'import-vat-reg': importVatReg,
+      'export-simple'() { exportInvoiceBook(); },
+      'export-week'() { exportInvoiceBook(ui.regWk || addDays(mondayOf(TODAY), 7)); }, 'import-vat-reg': importVatReg,
       async 'import-banks'() { const file = await pickFile('.xlsx,.xls,.csv'); if (!file) return; const n = readBanks(await readSheets(file)); save(); render(); toast(n ? `Bank details loaded for ${n} companies.` : 'No filled-in rows found (needs Company and Active bank account columns).'); },
       'export-vat-reg'() { exportXlsx('VAT registration', [['VAT registration', ['UAE company', 'VAT registered', 'CT registered', 'Group company', 'Used by (group companies)', 'Invoice allocation', 'Remarks'], vatRows().map((r) => [r.name, YN(r.vat), YN(r.ct), r.group ? 'Yes' : '', r.uses || '', r.vat === 'YES' ? 'Allocated' : 'Not allocated', r.listed ? r.remarks : 'Not in the UAE master data'])]]); },
       'export-banks'() { const S = { ok: 'Complete', need: 'Details needed', none: 'No active account', ask: 'To confirm' }; exportXlsx('Bank accounts', [['Bank Accounts', ['Company', 'Group company', 'Active bank account (Yes/No)', ...BF.map(([, l]) => l), 'Details status'], bankRows().map((r) => [r.name, r.group ? 'Yes' : '', r.b.active || '', ...BF.map(([f]) => r.b[f] || (f === 'currency' ? 'AED' : '')), S[r.st]])]]); },
