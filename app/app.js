@@ -25,7 +25,7 @@
   let newVersion = null;   // set when the server has a newer version than this open page
   async function checkVersion() {
     if (Store.mode !== 'server') return;
-    try { const t = await (await fetch('/version.js', { cache: 'no-store' })).text(); const m = t.match(/APP_VERSION\s*=\s*'([^']+)'/); if (m && m[1] !== VERSION && m[1] !== newVersion) { newVersion = m[1]; render(); } } catch (e) { /* offline */ }
+    try { const t = await (await fetch('/version.js?t=' + Date.now(), { cache: 'no-store' })).text(); const m = t.match(/APP_VERSION\s*=\s*'([^']+)'/); if (m && m[1] !== VERSION && m[1] !== newVersion) { newVersion = m[1]; render(); } } catch (e) { /* offline */ }
   }
 
   // ================================================================ storage: browser (IndexedDB) or the shared server
@@ -2190,7 +2190,14 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
     const inv = tr && tr.dataset.iid ? state.invPlan.find((i) => i.id === tr.dataset.iid) : null;
     const A = {
       logout() { const f = document.createElement('form'); f.method = 'post'; f.action = '/logout'; f.innerHTML = `<input type="hidden" name="_csrf" value="${esc(Store.csrf)}">`; document.body.appendChild(f); f.submit(); },
-      reload() { location.reload(); },
+      async reload() {
+        // Fetch the app's own files again past every cache, then reload: the page comes back on the new version.
+        // Only code is refreshed; the plan and settings are in the database (or this browser's storage), untouched.
+        t.textContent = 'Updating…';
+        const urls = [...document.querySelectorAll('script[src], link[rel="stylesheet"][href]')].map((e) => (e.src || e.href).split('?')[0]).filter((u) => u.startsWith(location.origin));
+        await Promise.all([location.pathname, ...urls].map((u) => fetch(u, { cache: 'reload', credentials: 'same-origin' }).catch(() => {})));
+        location.reload();
+      },
       backup() { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(state)], { type: 'application/json' })); a.download = `einvoicing-planner-backup ${TODAY}.json`; a.click(); },
       async restore() { const f = await pickFile('.json'); if (!f) return; try { state = JSON.parse(await f.text()); fixState(); save(); render(); toast('Backup restored.'); } catch (x) { toast('Not a backup file.'); } },
       'reroll-sets'() { if (!arm('reroll-sets')) return; ensureSets(true); state.groupCos.forEach((c) => { state.invPlan.filter((i) => i.co === c.id && i.status === 'suggested' && !i.chain && !i.linkOf).forEach((i) => { priceInvoice(i); i.pdManual = false; schedule(i); }); respace(c.id); }); save(); render(); toast(`New planning numbers for ${state.groupCos.length} companies (GP margin 2–5%). Press "Make the plan" to re-plan the invoices with them.`); },

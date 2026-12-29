@@ -90,3 +90,16 @@ def test_version_matches_changelog(client):
     assert top and top.group(1) == v.group(1), "the top CHANGELOG entry must be the version in app/version.js"
     client.cookies.clear()
     assert v.group(1) in client.get("/version.js").text
+
+
+def test_page_asks_for_this_versions_files(client):
+    # Each release's scripts and styles have their own address, so no cache can serve the old ones after an update.
+    js = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app", "version.js"), encoding="utf-8").read()
+    v = re.search(r"APP_VERSION\s*=\s*'([^']+)'", js).group(1)
+    client.cookies.clear()
+    assert login(client).status_code == 303
+    page = client.get("/").text
+    for f in ("app.js", "version.js", "styles.css", "vendor/xlsx.full.min.js"):
+        assert f'"{f}?v={v}"' in page, f
+    assert client.get(f"/app.js?v={v}").status_code == 200
+    assert client.get("/data/alloc2027-seed.json?v=1").status_code == 404

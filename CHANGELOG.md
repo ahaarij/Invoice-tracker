@@ -2,6 +2,11 @@
 
 The version on screen (sidebar, under the app name) is the one in `app/version.js`. Every release is tagged `vX.Y.Z` in git.
 
+## v2.24.1 – 29 Dec 2026
+- "Reload to update" really updates: it fetches the app's files again past every cache before reloading. The page
+  also asks for each release's files by their own address (app.js?v=2.24.1), so a browser or Cloudflare can no
+  longer hand out the old code for hours after an update, even on a plain refresh. Plans and settings are not touched.
+
 ## v2.24.0 – 29 Dec 2026
 - Any buyer or supplier can be made one of our group companies: "Make group company" under it on the Buyer–supplier
   mapping tab, or Group company = Yes on the VAT registration tab. Its side of trades with the other group companies

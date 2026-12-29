@@ -243,6 +243,20 @@ async def users_post(request: Request):
 
 # --------------------------------------------------------------------------- the tracker page and its files
 STATIC_OK = re.compile(r"^(?:vendor/)?[A-Za-z0-9._-]+\.(?:js|css|png|svg|ico)$")
+ASSET_REF = re.compile(r'((?:src|href)=")((?:vendor/)?[A-Za-z0-9._-]+\.(?:js|css))(")')
+
+
+def app_version() -> str:
+    m = re.search(r"APP_VERSION\s*=\s*'([^']+)'", (config.APP_DIR / "version.js").read_text(encoding="utf-8"))
+    return m.group(1) if m else "dev"
+
+
+def index_html() -> str:
+    # The page's own scripts and styles get ?v=<version>: a new version is a new address, so no browser or proxy
+    # (Cloudflare keeps .js and .css for hours whatever we send) can hand out the old code after an update.
+    v = quote(app_version())
+    return ASSET_REF.sub(lambda m: f"{m.group(1)}{m.group(2)}?v={v}{m.group(3)}",
+                         (config.APP_DIR / "index.html").read_text(encoding="utf-8"))
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -250,7 +264,7 @@ STATIC_OK = re.compile(r"^(?:vendor/)?[A-Za-z0-9._-]+\.(?:js|css|png|svg|ico)$")
 def index(request: Request):
     with Ctx(request) as c:
         c.login()
-    return FileResponse(config.APP_DIR / "index.html", headers={"Cache-Control": "no-store"})
+    return HTMLResponse(index_html(), headers={"Cache-Control": "no-store"})
 
 
 # --------------------------------------------------------------------------- shared data API
