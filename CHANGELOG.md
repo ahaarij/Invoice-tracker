@@ -2,6 +2,13 @@
 
 The version on screen (sidebar, under the app name) is the one in `app/version.js`. Every release is tagged `vX.Y.Z` in git.
 
+## v2.23.0 – 29 Dec 2026
+- Planning settings are per company (table at the bottom of Invoice planning): GP margin, typical VAT / BL / HK-HK
+  invoice, size variation, default credit days for sales and purchases, days bought before sold, and the gap between
+  collection and payment. Every company gets its own random numbers once (GP margin 2–5%); each can be changed, and
+  "Pick new random numbers" redraws them all. In BL chains each company adds its own margin. Projection purchases,
+  weekly purchase targets and product rates from the registers use each company's margin.
+
 ## v2.22.0 – 28 Dec 2026
 - Group trades have both sides. When a planned invoice buys from another group company (A buys from Caps Lock), Caps
   Lock's sale to A is planned too, with Caps Lock's own purchase from an outside supplier; when one sells to a group
