@@ -385,3 +385,5 @@ th small.thnote { display: block; font-weight: 400; font-size: 10.5px; color: va
 .fe-row b .muted { font-weight: 400; }
 .linkbtn { display: block; margin-top: 2px; padding: 0 0 0 7px; border: 0; background: none; color: var(--accent); font: inherit; font-size: 11px; cursor: pointer; }
 .linkbtn:hover { text-decoration: underline; }
+
+tr.sel td { background: var(--accent2); }

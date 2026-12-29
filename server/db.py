@@ -34,6 +34,12 @@ def init_engine(url: str | None = None):
     SessionLocal.configure(bind=_engine)
     from . import models  # noqa: F401
     Base.metadata.create_all(_engine)
+    if url.startswith("sqlite"):
+        # approved weekly registers can never be changed or deleted, not even by an admin or a script
+        with _engine.begin() as cx:
+            for op in ("UPDATE", "DELETE"):
+                cx.exec_driver_sql(f"CREATE TRIGGER IF NOT EXISTS weekly_registers_no_{op.lower()} BEFORE {op} ON weekly_registers "
+                                   f"BEGIN SELECT RAISE(ABORT, 'approved weekly registers cannot be changed or deleted'); END")
     return _engine
 
 

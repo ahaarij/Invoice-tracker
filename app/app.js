@@ -15,7 +15,7 @@
   });
   const emptyState = () => ({
     // own key names, so data saved by the earlier tracker (companies, invoices, settings, ...) is never overwritten
-    groupCos: [], partyMap: [], productList: [], projection27: { pct: 0, cos: {} }, invPlan: [], bankSettled: [], plannerSettings: defaultSettings(),
+    groupCos: [], partyMap: [], productList: [], projection27: { pct: 0, cos: {} }, invPlan: [], bankSettled: [], registers: [], plannerSettings: defaultSettings(),
     vatReg: [], bankAccts: [],
   });
   let state = emptyState();
@@ -399,7 +399,7 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
   // invoice workbook: Summary, Invoices (from → to, as on screen), Invoice detail, By week
   // the invoice book of the period chosen at the top, or (wk = a Monday) of that one week: the weekly register, sent
   // on Friday for the week after
-  function exportInvoiceBook(oneWk) {
+  function exportInvoiceBook(oneWk, note, tag) {
     const range = oneWk ? [oneWk, addDays(oneWk, 6)] : periodRange(ui.period), cosL = scopeCos(), cos = new Set(cosL.map((c) => c.id)), label = oneWk ? `Week of ${dLabel(oneWk)}` : periodLabel(ui.period);
     const KIND = { VAT: 'VAT invoice', BL: 'Export (BL)', HK: 'HK to HK' }, scope = cosL.length === 1 ? cosL[0].name : `${cosL.length} companies`;
     const span = `${dLabel(range[0])} – ${dLabel(range[1])}`, made = `Prepared ${dLabel(TODAY)} by E-Invoicing Planner v${window.APP_VERSION || ''}`;
@@ -412,7 +412,7 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
     lines.sort((a, b) => coName(a.i.co).localeCompare(coName(b.i.co)) || a.d.localeCompare(b.d) || (a.buy === b.buy ? 0 : a.buy ? -1 : 1));
     const sales = state.invPlan.filter((i) => cos.has(i.co) && inRange(i.date, range)).sort((a, b) => coName(a.co).localeCompare(coName(b.co)) || a.date.localeCompare(b.date));
     const target = (c) => (allocOk(c.id) ? (oneWk ? weekTarget(c.id, oneWk) : projFor(c.id, null, ui.period) || 0) : 0);
-    const T0 = oneWk ? 'Weekly invoice register' : 'Invoice plan', B = XL.book(`${T0}, ${label}`), st = (s) => ({ Confirmed: { b: 1, color: XS.GREEN }, Planned: { color: XS.AMBER, i: 1 } })[s];
+    const T0 = oneWk ? (note ? 'Weekly invoice register, approved' : 'Weekly invoice register, draft') : 'Invoice plan', B = XL.book(`${T0}, ${label}`), st = (s) => ({ Confirmed: { b: 1, color: XS.GREEN }, Planned: { color: XS.AMBER, i: 1 } })[s];
     const status = (i) => (i.status === 'confirmed' ? 'Confirmed' : 'Planned');
 
     // ---- Summary: headline figures, then one row per company
@@ -424,7 +424,7 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
     const sh = B.sheet('Summary', { tab: XS.NAVY, cols: [58, 12, 20, 12, 20, 20, 20, 12, 12, 12], footer: `${T0}, ${label}`, zoom: 110 });
     sh.put(0, 0, T0, XS.title).ht(0, 38);
     sh.put(1, 0, `${label}, ${span}  |  ${scope}`, { sz: 11, color: XS.NAVY });
-    sh.put(2, 0, made, XS.small);
+    sh.put(2, 0, note ? `${note}  |  ${made}` : made, XS.small);
     for (let c = 0; c < 10; c++) sh.put(3, c, null, XS.rule); sh.ht(3, 6);
     // headline tiles
     const tiles = [[0, 0, 'Sales (AED, before VAT)', sum(5), XS.INT], [1, 2, 'Purchases (AED, incl. VAT)', sum(2), XS.INT], [3, 4, 'Sales (AED, incl. VAT)', sum(4), XS.INT], [5, 6, 'Projection (AED, before VAT)', sum(6), XS.INT], [7, 9, 'Of projection covered', sum(6) ? sum(5) / sum(6) : 0, '0%']];
@@ -507,7 +507,7 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
       cellStyle: (c, v) => (c === 0 ? { b: 1, color: XS.NAVY } : c === 9 && v != null ? { color: v >= 0.995 ? XS.GREEN : XS.AMBER, b: 1 } : c === 8 ? { b: 1 } : null),
       total: { label: 'Total', sum: [3, 4, 5, 6, 7, 8, 10], f: { 9: (R) => ({ f: `IF(I${R}=0,"",H${R}/I${R})`, v: 0 }) } } });
 
-    B.save(oneWk ? `Weekly invoice register ${oneWk} to ${range[1]}.xlsx` : `Invoice plan ${label} ${TODAY}.xlsx`);
+    B.save(oneWk ? `Weekly invoice register ${oneWk} to ${range[1]} ${tag || 'draft'}.xlsx` : `Invoice plan ${label} ${TODAY}.xlsx`);
     toast(`Exported: ${lines.length} invoice lines, ${sales.length} invoices.`);
   }
 
@@ -738,7 +738,7 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
   function respace(coId) {
     const gap = Math.max(1, +cset(coId).cashGap || 0), mine = state.invPlan.filter((x) => x.co === coId);
     const cols = new Set(mine.map((x) => x.collectBy));
-    mine.forEach((x) => { if (!x.payManual && (x.status === 'suggested' || cols.has(x.payBy))) placePay(x, cols, gap); });
+    mine.forEach((x) => { if (!x.payManual && !regLocked(x) && (x.status === 'suggested' || cols.has(x.payBy))) placePay(x, cols, gap); });
   }
   function productsFor(coId) { return state.productList.filter((p) => p.co === coId || !p.co); }
   function pickProduct(coId, hint, notId, ch) {
@@ -1546,10 +1546,11 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
     if (!state.groupCos.length) return empty('No companies yet', 'Load the mapping workbook first.');
     const range = periodRange(ui.period), cos = scopeCos().map((c) => c.id), all = !ui.invCo;
     const inv = state.invPlan.filter((i) => cos.includes(i.co) && inRange(i.date, range));
-    let h = `<div class="seg lg">${[['simple', 'Simple list'], ['weekly', 'Weekly targets'], ['list', 'Detailed'], ['flow', 'Flow diagram']].map(([k, l]) => `<button data-ui-set="invView=${k}" class="${ui.invView === k ? 'on' : ''}">${l}</button>`).join('')}</div>`;
+    let h = `<div class="seg lg">${[['simple', 'Simple list'], ['weekly', 'Weekly targets'], ['list', 'Detailed'], ['flow', 'Flow diagram'], ['register', 'Weekly register']].map(([k, l]) => `<button data-ui-set="invView=${k}" class="${ui.invView === k ? 'on' : ''}">${l}</button>`).join('')}</div>`;
     if (ui.invView === 'simple') return h + simpleView();
     if (ui.invView === 'weekly') return h + weeklyView();
     if (ui.invView === 'flow') return h + flowView();
+    if (ui.invView === 'register') return h + registerView();
     h += totalsCard();
     h += `<div class="seg lg">${CHS.map((ch) => `<button data-ui-set="ch=${ch}" class="${ui.ch === ch ? 'on' : ''}">${CH[ch]}<span class="cnt">${inv.filter((i) => i.channel === ch).length}</span></button>`).join('')}</div>`;
     const list = inv.filter((i) => i.channel === ui.ch).sort((a, b) => a.date.localeCompare(b.date) || coName(a.co).localeCompare(coName(b.co)));
@@ -1751,6 +1752,104 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
     if (!L.length) h += `<p class="empty-in">${all.length ? 'No trades match.' : 'No invoices in this period. Click <b>Make the plan</b> in the Simple list.'}${kind === 'group' && !grp.length && all.length ? ' No trade here goes through more than one group company.' : ''}</p>`;
     else h += `<div class="flows">${L.slice(0, lim).map(card).join('')}</div>${L.length > lim ? `<div style="margin-top:12px"><button class="btn" data-ui-set="flowN=${lim + 25}">Show 25 more <span class="muted">(${fmt(L.length - lim)} left)</span></button></div>` : ''}`;
     return h + '</div>';
+  }
+  // ================================================================ weekly invoice registers
+  // The register of week W (Monday to Sunday) is reviewed on the Sunday 8 days before W and sent on the Friday before W.
+  // Approving it confirms and locks the week's invoices (sales or purchases dated in it, with their whole BL chain and
+  // group side), and stores a copy on the server that nothing can change or delete, admins included. A change after
+  // that is an amendment: an admin unlocks the week, makes the change, and approves it again with a reason; that is a
+  // new revision and every earlier one stays as it was.
+  const Reg = { list: [], full: {}, loaded: false, loading: false, err: '' };
+  const regSend = (wk) => addDays(wk, -3), regReview = (wk) => addDays(wk, -8);
+  const regDefault = () => { let w = addDays(mondayOf(TODAY), 7); while (regSend(w) < TODAY) w = addDays(w, 7); return w; };
+  const regLast = (wk) => Reg.list.filter((r) => r.week === wk).sort((a, b) => b.revision - a.revision)[0] || null;
+  const regLocked = (i) => !!(i && i.regWk && !(ui.amend || {})[i.regWk]);
+  async function regLoad(force) {
+    if (Reg.loading || (Reg.loaded && !force)) return;
+    if (Store.mode !== 'server') { Reg.list = (state.registers || []).map(({ snapshot, ...r }) => r); Reg.full = {}; (state.registers || []).forEach((r) => ((Reg.full[r.week] = Reg.full[r.week] || []).push(r))); Reg.loaded = true; return; }
+    Reg.loading = true;
+    try { const r = await fetch('/api/registers', { cache: 'no-store', credentials: 'same-origin' }); if (!r.ok) throw new Error('HTTP ' + r.status); Reg.list = (await r.json()).registers; Reg.full = {}; Reg.loaded = true; Reg.err = ''; }
+    catch (e) { Reg.err = 'Could not load the approved registers: ' + e.message; }
+    Reg.loading = false; render();
+  }
+  async function regRevisions(wk) {
+    if (Reg.full[wk]) return Reg.full[wk];
+    const r = await fetch('/api/registers/' + wk, { cache: 'no-store', credentials: 'same-origin' }); if (!r.ok) throw new Error('HTTP ' + r.status);
+    return (Reg.full[wk] = (await r.json()).revisions);
+  }
+  // the invoices of a week: a sale or a purchase dated in it, plus the rest of its BL chain and its group side
+  function regInvoices(wk) {
+    const end = addDays(wk, 6), inW = (d) => d && d >= wk && d <= end, pick = new Set();
+    state.invPlan.forEach((i) => { if (inW(i.date) || inW(i.purchaseDate)) pick.add(i); });
+    [...pick].forEach((i) => state.invPlan.forEach((j) => { if ((i.chain && j.chain === i.chain) || (i.linkOf && (j.id === i.linkOf || j.linkOf === i.linkOf)) || j.linkOf === i.id) pick.add(j); }));
+    return [...pick];
+  }
+  const REG_F = ['co', 'date', 'purchaseDate', 'buyer', 'supplier', 'channel', 'product', 'qty', 'rate', 'net', 'vat', 'gross', 'costNet', 'costVat', 'costGross', 'invNo', 'collectBy', 'payBy'];
+  function regDiff(wk, snap) {
+    const now = new Map(regInvoices(wk).map((i) => [i.id, i])), was = new Map(snap.invoices.map((i) => [i.id, i])), out = [];
+    was.forEach((a, id) => { const b = now.get(id); if (!b) out.push({ i: a, what: 'removed' }); else { const f = REG_F.filter((k) => String(a[k] ?? '') !== String(b[k] ?? '')); if (f.length) out.push({ i: b, what: 'changed: ' + f.join(', ') }); } });
+    now.forEach((b, id) => { if (!was.has(id)) out.push({ i: b, what: 'added' }); });
+    return out;
+  }
+  async function regApprove(wk) {
+    const last = regLast(wk), amend = !!last, reasonEl = $('#reg-reason'), reason = reasonEl ? reasonEl.value.trim() : '';
+    if (amend && reason.length < 10) { toast('Say why the approved register is being amended (a sentence).'); if (reasonEl) reasonEl.focus(); return; }
+    const L = regInvoices(wk);
+    if (!L.length) { toast('No invoices in this week.'); return; }
+    L.forEach((i) => { i.status = 'confirmed'; if (!i.regWk || i.regWk > wk) i.regWk = wk; });
+    const snapshot = { week: wk, app: window.APP_VERSION || '', invoices: JSON.parse(JSON.stringify(L)) };
+    try {
+      if (Store.mode === 'server') {
+        const r = await fetch('/api/registers/' + wk, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': Store.csrf }, body: JSON.stringify({ snapshot, reason, after: last ? last.revision : 0 }) });
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(j.error || 'HTTP ' + r.status);
+      } else {
+        state.registers = state.registers || [];
+        state.registers.push({ week: wk, revision: (last ? last.revision : 0) + 1, invoices: L.length, reason: reason || null, by: 'this browser', at: new Date().toISOString(), snapshot });
+      }
+    } catch (e) { toast('Not approved: ' + e.message); await regLoad(true); return; }
+    if (ui.amend) delete ui.amend[wk];
+    save(); await regLoad(true); delete Reg.full[wk]; render();
+    toast(`Week of ${dLabel(wk)} ${amend ? 'amended (revision ' + ((last.revision || 0) + 1) + ')' : 'approved'}: ${L.length} invoices locked.`);
+  }
+  async function regExport(wk, rev) {
+    if (!rev) { exportInvoiceBook(wk); return; }
+    let R; try { R = (await regRevisions(wk)).find((x) => x.revision === rev); } catch (e) { toast('Could not load it: ' + e.message); return; }
+    if (!R) return;
+    const keep = state.invPlan, ids = new Set(R.snapshot.invoices.map((i) => i.id));
+    state.invPlan = keep.filter((i) => !ids.has(i.id)).concat(R.snapshot.invoices);
+    try { exportInvoiceBook(wk, `Approved by ${R.by} on ${dLabel(R.at.slice(0, 10))}, revision ${R.revision}${R.reason ? ' (amended: ' + R.reason + ')' : ''}`, `approved rev ${R.revision}`); }
+    finally { state.invPlan = keep; }
+  }
+  function registerView() {
+    regLoad();
+    const wk = ui.regWk || regDefault(), last = regLast(wk), amending = !!(ui.amend || {})[wk], L = regInvoices(wk);
+    const weeks = []; for (let w = mondayOf(TODAY), k = 0; k < 6; k++, w = addDays(w, 7)) weeks.push(w);
+    Reg.list.forEach((r) => { if (!weeks.includes(r.week)) weeks.push(r.week); }); weeks.sort();
+    const badge = (w) => { const r = regLast(w); return r ? `<span class="badge b-good">${I.check}Approved${r.revision > 1 ? ', rev ' + r.revision : ''}</span>` : regSend(w) < TODAY ? '<span class="badge b-n">Not approved</span>' : '<span class="badge b-warn">To review</span>'; };
+    let h = `<div class="card"><div class="card-head"><div><h2>Weekly invoice registers</h2><p class="sub">Each week's register (Monday to Sunday) is reviewed on the Sunday a week before and sent on the Friday before the week. <b>Approve</b> confirms and locks the week's invoices and keeps a copy of the register that nobody can change or delete, admins included; Friday's file is that copy. If something has to change after that, an admin unlocks the week and approves it again with the reason: a new revision, the earlier ones are kept.${Store.mode === 'server' ? '' : ' <b>This browser is not on the shared server, so approved registers are only kept here.</b>'}</p></div></div>
+      ${Reg.err ? `<p class="note warn">${esc(Reg.err)}</p>` : ''}
+      <div class="tw"><table><thead><tr><th>Week</th><th>Review on</th><th>Send on</th><th class="num">Invoices</th><th>Status</th><th>Approved</th><th></th></tr></thead><tbody>
+      ${weeks.map((w) => { const r = regLast(w); return `<tr class="${w === wk ? 'sel' : ''}"><td><b>${dLabel(w)} – ${dLabel(addDays(w, 6))}</b></td><td>Sun ${dLabel(regReview(w))}</td><td>Fri ${dLabel(regSend(w))}</td><td class="num">${fmt(regInvoices(w).length)}</td><td>${badge(w)}</td><td class="small muted">${r ? `${esc(r.by)}, ${dLabel(r.at.slice(0, 10))}` : ''}</td><td><button class="btn sm" data-ui-set="regWk=${w}">Open</button></td></tr>`; }).join('')}</tbody></table></div></div>`;
+    const sales = L.filter((i) => i.date >= wk && i.date <= addDays(wk, 6)), tot = sales.reduce((a, i) => a + (+i.gross || 0), 0);
+    h += `<div class="card"><div class="card-head"><div><h2>Week of ${dLabel(wk)} – ${dLabel(addDays(wk, 6))} ${badge(wk)}</h2><p class="sub">Review on Sunday ${dLabel(regReview(wk))}, send on Friday ${dLabel(regSend(wk))}. ${fmt(L.length)} invoices (${fmt(sales.length)} sales this week, AED ${fmt(tot)} with VAT), with their BL chains and group sides.</p></div>
+      <div class="actions">${last ? `<button class="btn pri" data-act="reg-export" data-rev="${last.revision}">${I.up}Export approved register</button>` : `<button class="btn" data-act="reg-export" data-rev="0">${I.up}Export draft</button><button class="btn pri ${ui.armed === 'reg-approve' ? 'arm' : ''}" data-act="reg-approve" ${L.length ? '' : 'disabled'}>${I.check}${ui.armed === 'reg-approve' ? 'Click again: approve and lock' : 'Approve and lock'}</button>`}</div></div>`;
+    if (last) {
+      const diff = amending || Reg.full[wk] ? (() => { const R = (Reg.full[wk] || []).find((x) => x.revision === last.revision); return R ? regDiff(wk, R.snapshot) : null; })() : null;
+      if (!Reg.full[wk] && Store.mode === 'server') regRevisions(wk).then(render).catch(() => {});
+      h += `<div class="note">${amending ? `<b>Unlocked for an amendment.</b> Change the week's invoices (Simple list or Detailed), then approve the amendment with the reason. It becomes revision ${last.revision + 1}; revision ${last.revision} is kept.
+          <div class="row" style="margin-top:8px"><input id="reg-reason" placeholder="Why it is being amended (who asked, what changed)" style="flex:1;min-width:320px"><button class="btn pri" data-act="reg-amend-ok">Approve amendment</button><button class="btn" data-act="reg-amend-cancel">Cancel</button></div>`
+        : `Approved and locked: these invoices can't be changed, deleted or re-planned. ${Store.admin || Store.mode !== 'server' ? `<button class="btn sm" data-act="reg-amend" style="margin-left:6px">Unlock to amend…</button>` : 'Only an admin can amend it.'}`}</div>`;
+      if (diff && diff.length) h += `<p class="note warn"><b>${diff.length} change${diff.length > 1 ? 's' : ''} since revision ${last.revision}:</b> ${diff.slice(0, 8).map((d) => `${esc(short(coName(d.i.co)))} ${dLabel(d.i.date)} AED ${fmt(d.i.gross)} ${d.what}`).join('; ')}${diff.length > 8 ? '…' : ''}</p>`;
+      const revs = Reg.list.filter((r) => r.week === wk);
+      h += `<div class="tw" style="margin:10px 0"><table><thead><tr><th>Revision</th><th>Approved by</th><th>When</th><th class="num">Invoices</th><th>Reason</th><th></th></tr></thead><tbody>${revs.map((r) => `<tr><td>${r.revision}</td><td>${esc(r.by)}</td><td>${dLabel(r.at.slice(0, 10))} ${r.at.slice(11, 16)}</td><td class="num">${fmt(r.invoices)}</td><td class="small">${esc(r.reason || (r.revision === 1 ? 'First approval' : ''))}</td><td><button class="btn sm" data-act="reg-export" data-rev="${r.revision}">${I.up}Download</button></td></tr>`).join('')}</tbody></table></div>`;
+    }
+    const lines = [];
+    L.forEach((i) => { if (i.purchaseDate >= wk && i.purchaseDate <= addDays(wk, 6) && i.supplier) lines.push([i.purchaseDate, i, true]); if (i.date >= wk && i.date <= addDays(wk, 6)) lines.push([i.date, i, false]); });
+    lines.sort((a, b) => a[0].localeCompare(b[0]) || coName(a[1].co).localeCompare(coName(b[1].co)));
+    h += `<div class="tw"><table><thead><tr><th>Date</th><th>Type</th><th>Invoice from</th><th>Invoice to</th><th>Kind</th><th class="num">Amount (AED)</th><th>Status</th></tr></thead><tbody>
+      ${lines.map(([d, i, buy]) => `<tr><td>${dLabel(d)}</td><td>${buy ? 'Purchase' : '<b>Sale</b>'}</td><td>${esc(buy ? i.supplier : coName(i.co))}</td><td>${esc(buy ? coName(i.co) : i.buyer || '')}</td><td class="small">${buy ? buyTaxOf(i) : taxOf(i)} <span class="muted">· ${buy ? (i.costVat ? 'incl. VAT' : 'no VAT') : kindOf(i)}</span></td><td class="num">${fmt(buy ? i.costGross : i.gross, 2)}</td><td>${regLocked(i) ? `<span class="badge b-good">${I.check}Locked</span>` : i.status === 'confirmed' ? '<span class="badge b-good">Confirmed</span>' : '<span class="badge b-warn">Planned</span>'}</td></tr>`).join('') || '<tr><td colspan="7" class="muted">No invoices dated in this week. Make the plan first (Simple list).</td></tr>'}</tbody></table></div></div>`;
+    return h;
   }
   // weeks (Monday to Sunday) that overlap the period
   function weeksOf([a, b]) {
@@ -2221,6 +2320,7 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
     if (t.dataset.uiSet) { t.dataset.uiSet.split('|').forEach((kv) => { const [k, v] = kv.split('='); ui[k] = v; }); render(); return; }
     const act = t.dataset.act, tr = t.closest('tr');
     const inv = tr && tr.dataset.iid ? state.invPlan.find((i) => i.id === tr.dataset.iid) : null;
+    if (inv && regLocked(inv) && ['reshuffle', 'unconfirm', 'del-inv', 'confirm'].includes(act)) { toast(`This invoice is in the approved register for the week of ${dLabel(inv.regWk)}. To change it, unlock that week (Weekly register).`); return; }
     const A = {
       logout() { const f = document.createElement('form'); f.method = 'post'; f.action = '/logout'; f.innerHTML = `<input type="hidden" name="_csrf" value="${esc(Store.csrf)}">`; document.body.appendChild(f); f.submit(); },
       async reload() {
@@ -2250,7 +2350,12 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
       'confirm-simple'() { const range = periodRange(ui.period), cos = new Set(scopeCos().map((c) => c.id)); const l = state.invPlan.filter((i) => i.status === 'suggested' && cos.has(i.co) && inRange(i.date, range)); if (!arm('confirm-simple')) return; l.forEach((i) => (i.status = 'confirmed')); save(); render(); toast(`${l.length} invoices confirmed.`); },
       'clear-simple'() { if (!arm('clear-simple')) return; const range = periodRange(ui.period), cos = new Set(scopeCos().map((c) => c.id)); state.invPlan = state.invPlan.filter((i) => !(i.status === 'suggested' && cos.has(i.co) && inRange(i.date, range))); save(); render(); },
       'export-simple'() { exportInvoiceBook(); },
-      'export-week'() { exportInvoiceBook(ui.regWk || addDays(mondayOf(TODAY), 7)); }, 'import-vat-reg': importVatReg,
+      'export-week'() { exportInvoiceBook(ui.regWk || addDays(mondayOf(TODAY), 7)); },
+      'reg-export'() { regExport(ui.regWk || regDefault(), +t.dataset.rev || 0); },
+      'reg-approve'() { if (!arm('reg-approve')) return; regApprove(ui.regWk || regDefault()); },
+      'reg-amend'() { ui.amend = ui.amend || {}; ui.amend[ui.regWk || regDefault()] = true; render(); toast('Unlocked for an amendment. The approved revision is kept.'); },
+      'reg-amend-ok'() { regApprove(ui.regWk || regDefault()); },
+      'reg-amend-cancel'() { if (ui.amend) delete ui.amend[ui.regWk || regDefault()]; render(); toast('Locked again. Changes made meanwhile show as changes since approval.'); }, 'import-vat-reg': importVatReg,
       async 'import-banks'() { const file = await pickFile('.xlsx,.xls,.csv'); if (!file) return; const n = readBanks(await readSheets(file)); save(); render(); toast(n ? `Bank details loaded for ${n} companies.` : 'No filled-in rows found (needs Company and Active bank account columns).'); },
       'export-vat-reg'() { exportXlsx('VAT registration', [['VAT registration', ['UAE company', 'VAT registered', 'CT registered', 'Group company', 'Used by (group companies)', 'Invoice allocation', 'Remarks'], vatRows().map((r) => [r.name, YN(r.vat), YN(r.ct), r.group ? 'Yes' : '', r.uses || '', r.vat === 'YES' ? 'Allocated' : 'Not allocated', r.listed ? r.remarks : 'Not in the UAE master data'])]]); },
       'export-banks'() { const S = { ok: 'Complete', need: 'Details needed', none: 'No active account', ask: 'To confirm' }; exportXlsx('Bank accounts', [['Bank Accounts', ['Company', 'Group company', 'Active bank account (Yes/No)', ...BF.map(([, l]) => l), 'Details status'], bankRows().map((r) => [r.name, r.group ? 'Yes' : '', r.b.active || '', ...BF.map(([f]) => r.b[f] || (f === 'currency' ? 'AED' : '')), S[r.st]])]]); },
@@ -2388,6 +2493,7 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
     if (d.base) { const P = pc(ui.projCo), q = tr.dataset.q; P.base[q] = P.base[q] || {}; P.base[q][d.base] = num(t.value) || 0; save(); render(); return; }
     if (d.i) {
       const inv = state.invPlan.find((x) => x.id === tr.dataset.iid); const f = d.i, before = +inv.net || 0;
+      if (regLocked(inv)) { toast(`This invoice is in the approved register for the week of ${dLabel(inv.regWk)}. To change it, unlock that week (Weekly register).`); render(); return; }
       const lm = linkMaster(inv), ownParty = inv.linkSide === 'sup' ? 'supplier' : 'buyer';
       if (lm && inv.status === 'suggested' && !inv.manual && !['invNo', 'creditDays', 'note', ownParty].includes(f)) { toast(`This follows ${short(coName(lm.co))}'s invoice (same goods, amount and date). Change that one instead.`); render(); return; }
       if (f === 'productId') { const p = state.productList.find((x) => x.id === t.value); inv.productId = t.value; if (p) { inv.product = p.name; inv.unit = p.unit || ''; priceInvoice(inv, +inv.net || 0); } }

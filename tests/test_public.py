@@ -103,3 +103,28 @@ def test_page_asks_for_this_versions_files(client):
         assert f'"{f}?v={v}"' in page, f
     assert client.get(f"/app.js?v={v}").status_code == 200
     assert client.get("/data/alloc2027-seed.json?v=1").status_code == 404
+
+
+def test_weekly_register_is_append_only(client):
+    from sqlalchemy import text
+    from server import db as dbm
+    client.cookies.clear()
+    assert login(client).status_code == 303
+    h = {"X-CSRF-Token": client.get("/api/me").json()["csrf"]}
+    snap = {"invoices": [{"id": "a1", "net": 100}], "week": "2027-01-11"}
+    r = client.post("/api/registers/2027-01-11", json={"snapshot": snap, "after": 0}, headers=h)
+    assert r.status_code == 200 and r.json()["revision"] == 1
+    # approving again without knowing about revision 1 is refused; an amendment needs a reason
+    assert client.post("/api/registers/2027-01-11", json={"snapshot": snap, "after": 0}, headers=h).status_code == 409
+    assert client.post("/api/registers/2027-01-11", json={"snapshot": snap, "after": 1}, headers=h).status_code == 400
+    r = client.post("/api/registers/2027-01-11", json={"snapshot": {"invoices": []}, "after": 1, "reason": "buyer cancelled the order"}, headers=h)
+    assert r.status_code == 200 and r.json()["revision"] == 2
+    revs = client.get("/api/registers/2027-01-11").json()["revisions"]
+    assert [x["revision"] for x in revs] == [1, 2] and revs[0]["snapshot"]["invoices"][0]["id"] == "a1"
+    # there is no way to change or delete one: not through the app, not in the database
+    assert client.delete("/api/registers/2027-01-11", headers=h).status_code in (404, 405)
+    for sql in ("DELETE FROM weekly_registers", "UPDATE weekly_registers SET reason = 'x'"):
+        with pytest.raises(Exception):
+            with dbm.get_engine().begin() as cx:
+                cx.execute(text(sql))
+    assert len(client.get("/api/registers").json()["registers"]) == 2

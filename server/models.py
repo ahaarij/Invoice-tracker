@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from sqlalchemy import Boolean, DateTime, Integer, String, Text
+from sqlalchemy import Boolean, DateTime, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .db import Base
@@ -41,3 +41,21 @@ class AuditLog(Base):
     username: Mapped[str | None] = mapped_column(String(64))
     action: Mapped[str] = mapped_column(String(32))
     summary: Mapped[str | None] = mapped_column(Text)
+
+
+class WeeklyRegister(Base):
+    """An approved weekly invoice register: what was reviewed and sent for one week (Monday to Sunday).
+    Append-only. Nothing in the app updates or deletes a row, and the database refuses it too (see db.py),
+    whoever asks, admins included. A change after approval is a new revision of the same week, with its reason;
+    every earlier revision stays as it was."""
+    __tablename__ = "weekly_registers"
+    __table_args__ = (UniqueConstraint("week", "revision"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    week: Mapped[str] = mapped_column(String(10), index=True)          # the Monday, YYYY-MM-DD
+    revision: Mapped[int] = mapped_column(Integer)                     # 1 = first approval, 2+ = amendments
+    snapshot: Mapped[str] = mapped_column(Text)                        # the week's invoices as approved (JSON)
+    sha256: Mapped[str] = mapped_column(String(64))
+    invoices: Mapped[int] = mapped_column(Integer, default=0)
+    reason: Mapped[str | None] = mapped_column(Text)                   # why it was amended (revision 2+)
+    approved_by: Mapped[str] = mapped_column(String(64))
+    approved_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)

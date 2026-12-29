@@ -2,6 +2,17 @@
 
 The version on screen (sidebar, under the app name) is the one in `app/version.js`. Every release is tagged `vX.Y.Z` in git.
 
+## v2.28.0 – 29 Dec 2026
+- Weekly register (Invoice planning): each week's invoice register, Monday to Sunday, reviewed on the Sunday a week
+  before and sent on the Friday before the week. Shows the coming weeks with their review and send dates and status,
+  and the chosen week's invoices (with their BL chains and group sides).
+- Approve and lock: confirms the week's invoices and locks them (no change, delete, reshuffle or re-plan), and keeps a
+  copy of the register on the server that cannot be changed or deleted by anyone, admins included: the app has no way
+  to, and the database refuses it. Friday's file is that copy ("Export approved register"), marked with who approved
+  it and when.
+- Amendments: an admin can unlock an approved week, make the change and approve it again with the reason. That is a
+  new revision; every earlier one is kept and can be downloaded. Changes made after an approval are listed against it.
+
 ## v2.27.0 – 29 Dec 2026
 - Weekly invoice register: the same workbook as the period export (Summary, Invoices, Invoice detail, BLs needed, BLs by
   company, By week) for one week, Monday to Sunday, to send on Friday for the week after. Simple list → "Weekly invoice

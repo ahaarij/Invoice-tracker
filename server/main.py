@@ -2,6 +2,7 @@
 Run with `python -m server.cli serve`. Behind Cloudflare Tunnel it listens on 127.0.0.1 only."""
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -20,7 +21,7 @@ from starlette.middleware.gzip import GZipMiddleware
 from starlette.middleware.sessions import SessionMiddleware
 
 from . import __version__, auth, config, db
-from .models import AuditLog, StateKey, User, utcnow
+from .models import AuditLog, StateKey, User, WeeklyRegister, utcnow
 
 log = logging.getLogger("tracker.web")
 templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
@@ -339,6 +340,66 @@ async def put_state(request: Request):
             audit(c.s, u.username, "save", ", ".join(sizes))
             c.s.commit()
         return {"ok": True, "versions": out}
+
+
+# --------------------------------------------------------------------------- approved weekly registers
+WEEK_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def _reg_out(r: WeeklyRegister, full: bool = False) -> dict:
+    d = {"week": r.week, "revision": r.revision, "invoices": r.invoices, "reason": r.reason, "by": r.approved_by,
+         "at": r.approved_at.isoformat() + "Z", "sha256": r.sha256}
+    if full:
+        d["snapshot"] = json.loads(r.snapshot)
+    return d
+
+
+@app.get("/api/registers")
+def list_registers(request: Request):
+    with Ctx(request) as c:
+        c.login()
+        rows = c.s.scalars(select(WeeklyRegister).order_by(WeeklyRegister.week, WeeklyRegister.revision)).all()
+        return {"registers": [_reg_out(r) for r in rows]}
+
+
+@app.get("/api/registers/{week}")
+def get_register(request: Request, week: str):
+    if not WEEK_RE.match(week):
+        return JSONResponse({"ok": False, "error": "bad week"}, status_code=400)
+    with Ctx(request) as c:
+        c.login()
+        rows = c.s.scalars(select(WeeklyRegister).where(WeeklyRegister.week == week).order_by(WeeklyRegister.revision)).all()
+        return {"week": week, "revisions": [_reg_out(r, True) for r in rows]}
+
+
+@app.post("/api/registers/{week}")
+async def approve_register(request: Request, week: str):
+    """Approve a week's register. The first approval is revision 1; after that only an admin can amend it, with a
+    reason, and the amendment is a new revision (the earlier ones are kept as they were)."""
+    auth.check_csrf_header(request)
+    body = await request.json()
+    snap, reason = (body.get("snapshot"), str(body.get("reason") or "").strip()) if isinstance(body, dict) else (None, "")
+    if not WEEK_RE.match(week) or not isinstance(snap, dict) or not isinstance(snap.get("invoices"), list):
+        return JSONResponse({"ok": False, "error": "bad request"}, status_code=400)
+    with Ctx(request) as c:
+        u = c.login()
+        with _write_lock:
+            last = c.s.scalar(select(func.max(WeeklyRegister.revision)).where(WeeklyRegister.week == week)) or 0
+            if int(body.get("after") or 0) != last:
+                return JSONResponse({"ok": False, "error": f"someone else approved this week meanwhile (revision {last}); reload"}, status_code=409)
+            if last:
+                if u.role != "admin":
+                    return JSONResponse({"ok": False, "error": "this week is approved; only an admin can amend it"}, status_code=403)
+                if len(reason) < 10:
+                    return JSONResponse({"ok": False, "error": "say why the approved register is being amended"}, status_code=400)
+            txt = json.dumps(snap, separators=(",", ":"), sort_keys=True)
+            r = WeeklyRegister(week=week, revision=last + 1, snapshot=txt, sha256=hashlib.sha256(txt.encode()).hexdigest(),
+                               invoices=len(snap["invoices"]), reason=reason or None, approved_by=u.username)
+            c.s.add(r)
+            audit(c.s, u.username, "register", f"week of {week}: revision {r.revision} approved, {r.invoices} invoices"
+                  + (f"; reason: {reason}" if reason else ""))
+            c.s.commit()
+            return {"ok": True, **_reg_out(r)}
 
 
 # --------------------------------------------------------------------------- app files (last: catch-all)
