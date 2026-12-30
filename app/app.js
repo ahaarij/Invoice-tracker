@@ -119,14 +119,17 @@
   function setSaveStatus(t, bad) { saveStatus = [t, !!bad]; const el = document.getElementById('save-status'); if (el) { el.textContent = t; el.style.color = bad ? '#ff9b8f' : ''; } }
   function save() {
     cqCache = null;
-    try { syncLinks(); } catch (e) { console.error('group links', e); }
+    let kf = 0;
+    try { syncLinks(); kf = kindFixed; } catch (e) { console.error('group links', e); }
     try {
       // the plan back on projection, and the group sides of what that changed (a few rounds at most)
       let made = { added: 0, trimmed: 0, cos: new Set() };
       const t0 = Date.now();
       for (let k = 0; k < 12 && Date.now() - t0 < 4000; k++) { const r = keepOnProjection(); if (!r.changed) break; made.added += r.added; made.trimmed += r.trimmed; r.cos.forEach((c) => made.cos.add(c)); syncLinks(); }
+      const kNote = kf ? `${kf} group-company invoice${kf > 1 ? 's' : ''} on the way to a BL export made BL invoices (no VAT). ` : '';
+      if (kNote && !made.cos.size) { autoNote = kNote; setTimeout(() => { if (autoNote) toast(''); }, 0); }
       if (made.cos.size) {
-        autoNote = `Plan kept on projection: ${[made.added ? `AED ${fmt(made.added)} planned again` : '', made.trimmed ? `AED ${fmt(made.trimmed)} taken off later planned invoices` : ''].filter(Boolean).join(', ')} (${[...made.cos].map((c) => short(coName(c))).slice(0, 4).join(', ')}${made.cos.size > 4 ? ' …' : ''}).`;
+        autoNote = kNote + `Plan kept on projection: ${[made.added ? `AED ${fmt(made.added)} planned again` : '', made.trimmed ? `AED ${fmt(made.trimmed)} taken off later planned invoices` : ''].filter(Boolean).join(', ')} (${[...made.cos].map((c) => short(coName(c))).slice(0, 4).join(', ')}${made.cos.size > 4 ? ' …' : ''}).`;
         setTimeout(() => { if (autoNote) toast(''); }, 0);
       }
     } catch (e) { console.error('keep on projection', e); }
@@ -893,10 +896,13 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
     const pd = (i) => i.purchaseDate || i.date;
     const L = state.invPlan.filter((i) => i.channel === 'BL' && !services(i.co) && inRange(i.date, range))
       .sort((x, y) => (x.chain && x.chain === y.chain ? (x.chainPos || 0) - (y.chainPos || 0) : pd(x) < pd(y) ? -1 : pd(x) > pd(y) ? 1 : String(x.id) < String(y.id) ? -1 : 1));
-    const bls = [], byChain = new Map();
+    const bls = [], byChain = new Map(), byId = new Map(L.map((i) => [i.id, i])), hasSide = new Set(L.filter((i) => i.linkOf).map((i) => i.linkOf));
+    // trades on a real BL are one BL whatever chain they are in; a group company's side of an export (it sold the goods
+    // to the exporter, or bought them from it and sent them on) is on the exporter's BL
+    const keyOf = (i) => { const bill = i.bill ? billById(i.bill) : null; if (bill) return 'b:' + bill.id; if (i.chain) return 'c:' + i.chain; const M = i.linkOf && byId.get(i.linkOf); return M ? keyOf(M) || 'l:' + M.id : hasSide.has(i.id) ? 'l:' + i.id : ''; };
+    const billOf = (i) => (i.bill ? billById(i.bill) : i.linkOf && byId.get(i.linkOf) ? billOf(byId.get(i.linkOf)) : null);
     L.forEach((i) => {
-      // trades on a real BL are one BL whatever chain they are in
-      const bill = i.bill ? billById(i.bill) : null, key = bill ? 'b:' + bill.id : i.chain ? 'c:' + i.chain : '';
+      const bill = billOf(i), key = keyOf(i);
       const b = key && byChain.get(key);
       if (b) { b.trades.push(i); b.cos.add(i.co); return; }
       const nb = { ch: 'BL', date: pd(i), trades: [i], cos: new Set([i.co]), cost: +i.costNet || 0, chain: i.chain || '', bill };
@@ -905,7 +911,8 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
     bls.sort((x, y) => (x.date < y.date ? -1 : x.date > y.date ? 1 : 0));
     let k = 0;
     bls.forEach((b) => {
-      b.trades.sort((x, y) => (x.chainPos || 0) - (y.chainPos || 0));
+      const rank = (t) => (t.linkOf && !t.chain ? (t.linkSide === 'sup' ? -1 : 1e3) : t.chainPos || 0);
+      b.trades.sort((x, y) => rank(x) - rank(y));
       const f = b.trades[0]; b.date = pd(f); b.cost = +f.costNet || 0;
       // a planned BL keeps a number of the plan's own (BL-001 ...); a real one is called by its own number
       b.no = b.bill ? b.bill.no : 'BL-' + String(++k).padStart(3, '0'); b.co = f.co; b.conf = b.trades.every((t) => t.status === 'confirmed' || t.manual);
@@ -1185,7 +1192,10 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
     return out;
   }
   // put a real BL on a planned one (the trade's whole chain): returns what followBill did
+  // the trade a real BL goes on: the export itself, not a group company's side of it (that side follows the export)
+  const poolLead = (p) => p.trades.find((t) => t.chain || !t.linkOf) || p.trades[0];
   function assignBill(b, t) {
+    if (t.linkOf && !t.chain) { const M = state.invPlan.find((x) => x.id === t.linkOf); if (M && M.channel === 'BL') t = M; }
     const g = t.chain ? state.invPlan.filter((x) => x.chain === t.chain && !x.bill) : [t];
     g.forEach((x) => { x.bill = b.id; });
     return followBill(b);
@@ -1276,16 +1286,29 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
     const ok = goods ? L.filter((x) => deals(x, goods)) : [];
     return ok.length ? pick(ok) : L.length ? pick(L) : '';
   }
-  // the channel of the linked invoice: a sale inside the UAE is a VAT invoice, one inside Hong Kong is HK to HK
+  // the kind of the linked invoice goes by where the goods go, not by who the two companies are: goods that leave on a
+  // BL make every trade on their way a BL invoice, also those between group companies in the UAE (the goods came in,
+  // changed hands there and went out); VAT only when the goods start and end inside the UAE; HK to HK only when both
+  // ends are in Hong Kong
   function linkChannel(M, side) {
-    if (side === 'sup') { const s = mapRow(M.co, 'S', M.supplier); return M.channel === 'HK' || (s && s.region === 'HK') ? 'HK' : 'VAT'; }
-    return M.channel === 'VAT' ? 'VAT' : 'HK';
+    if (M.channel === 'BL' || M.channel === 'HK') return M.channel;
+    if (side === 'sup') { const s = mapRow(M.co, 'S', M.supplier); return s && (s.region === 'HK' || s.region === 'Other') ? 'BL' : 'VAT'; }
+    return 'VAT';
+  }
+  // the outside party of a linked invoice: for goods that go out on a BL and come in from outside the UAE ("Chains
+  // start" setting), the group company buys them from an HK or overseas supplier when it has one
+  function linkParty(G, ch, side, A, goods) {
+    if (ch === 'BL' && side === 'sup' && state.plannerSettings.chainIn === 'outside') {
+      const os = outSuppliers(G.id || G).map((m) => m.party).filter((x) => ekey(x) !== ekey(A)), ok = goods ? os.filter((x) => deals(x, goods)) : [];
+      if (os.length) return pick(ok.length ? ok : os);
+    }
+    return outsideParty(G.id || G, ch, side === 'sup' ? 'suppliers' : 'buyers', [A], goods);
   }
   function makeLink(M, side, G) {
     const A = coName(M.co), ch = linkChannel(M, side);
     const F = { id: uid(), co: G.id, channel: ch, status: 'suggested', invNo: '', linkOf: M.id, linkSide: side, note: '', qty: null, rate: null, net: 0 };
-    if (side === 'sup') { F.buyer = A; F.supplier = outsideParty(G.id, ch, 'suppliers', [A], M.product); F.creditDays = creditFor(G.id, 'B', A); F.purchaseCredit = creditFor(G.id, 'S', F.supplier); }
-    else { F.supplier = A; F.buyer = outsideParty(G.id, ch, 'buyers', [A], M.product); F.creditDays = creditFor(G.id, 'B', F.buyer); F.purchaseCredit = M.creditDays; }
+    if (side === 'sup') { F.buyer = A; F.supplier = linkParty(G, ch, side, A, M.product); F.creditDays = creditFor(G.id, 'B', A); F.purchaseCredit = creditFor(G.id, 'S', F.supplier); }
+    else { F.supplier = A; F.buyer = linkParty(G, ch, side, A, M.product); F.creditDays = creditFor(G.id, 'B', F.buyer); F.purchaseCredit = M.creditDays; }
     state.invPlan.push(F); syncLink(F, M);
     return F;
   }
@@ -1542,10 +1565,11 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
   }
   // run after every change (from save): adds missing linked invoices, drops the ones whose invoice has gone or changed,
   // and keeps the rest in step with the invoice they were made for
+  let kindFixed = 0;   // linked invoices whose kind was put right by the last syncLinks
   function syncLinks() {
     if (!state.groupCos.length || !state.invPlan.length) return { made: 0, dropped: 0 };
     const gm = new Map(state.groupCos.map((c) => [ekey(c.name), c]));
-    let made = 0, dropped = 0;
+    let made = 0, dropped = 0; kindFixed = 0;
     repairChains(gm);
     for (let pass = 0; pass < 4; pass++) {
       const byId = new Map(state.invPlan.map((i) => [i.id, i])), have = new Map(), gone = [], touched = new Set();
@@ -1557,8 +1581,11 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
       });
       if (gone.length) { const g = new Set(gone); state.invPlan = state.invPlan.filter((x) => !g.has(x)); dropped += gone.length; }
       have.forEach((F) => {
-        const own = F.linkSide === 'sup' ? 'supplier' : 'buyer', M = byId.get(F.linkOf);
-        if (F.status === 'suggested' && !F.manual && F[own] && isGroup(F[own])) F[own] = outsideParty(F.co, F.channel, F.linkSide === 'sup' ? 'suppliers' : 'buyers', [coName(M.co)], M.product);
+        const own = F.linkSide === 'sup' ? 'supplier' : 'buyer', M = byId.get(F.linkOf), free = F.status === 'suggested' && !F.manual && !regLocked(F);
+        // planned before the kinds went by where the goods go (a BL export's group supplier was a VAT invoice)
+        const ch = linkChannel(M, F.linkSide);
+        if (free && F.channel !== ch) { F.channel = ch; F[own] = linkParty(state.groupCos.find((c) => c.id === F.co), ch, F.linkSide, coName(M.co), M.product); kindFixed++; }
+        if (free && F[own] && isGroup(F[own])) F[own] = linkParty(state.groupCos.find((c) => c.id === F.co), F.channel, F.linkSide, coName(M.co), M.product);
         syncLink(F, M); touched.add(F.co); touched.add(M.co);
       });
       const fresh = [];
@@ -1992,7 +2019,7 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
     if (!state.groupCos.length) return empty('No companies yet', 'Load the mapping workbook first (Buyer–supplier mapping tab).');
     const y = state.plannerSettings.year;
     // the three kinds of invoice, in plain words
-    const KINDS = [['VAT', 'VAT invoices', 'UAE buyers, 5% VAT'], ['BL', 'Export (BL)', 'Shipped out, no VAT'], ['HK', 'HK to HK', 'Outside the UAE']];
+    const KINDS = [['VAT', 'VAT invoices', 'Goods start and end in the UAE, 5% VAT'], ['BL', 'Export (BL)', 'Goods leave on a BL: every trade on the way, no VAT'], ['HK', 'HK to HK', 'Bought and sold in Hong Kong']];
     let h = `<div class="card"><div class="card-head"><div><h2>How ${y} is worked out</h2>
         <ol class="steps"><li><b>Total sales ${y}</b> = sales ${y - 1} × (1 + the company's growth rate).</li>
         <li><b>VAT invoices</b> (sales to UAE buyers, with 5% VAT) = the company's <b>VAT %</b> of its total sales, picked at random between ${VAT_RANGE[0]}% and ${VAT_RANGE[1]}%. Spread over the quarters the way its ${y - 1} VAT sales were (master audit file). Not VAT registered: no VAT invoices.</li>
@@ -2266,7 +2293,10 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
     const blNo = new Map(); blPools(range).forEach((b) => b.trades.forEach((t) => blNo.set(t.id, b.no)));
     const all = tradesIn(range, cos), grp = all.filter((q) => q.length > 1);
     const kind = ui.flowKind || (grp.length ? 'group' : 'all'), qy = String(ui.flowQ || '').trim().toUpperCase(), lim = +ui.flowN || 25;
-    let L = kind === 'group' ? grp : all;
+    // the kind of a trade: on a BL if its goods go out on one; HK to HK when every invoice is; else VAT
+    const tKind = (q) => (q.some((i) => i.channel === 'BL') ? 'BL' : q.every((i) => i.channel === 'HK') ? 'HK' : 'VAT');
+    const fk = ui.flowCh || 'all', base = kind === 'group' ? grp : all, nK = (k) => base.filter((q) => tKind(q) === k).length;
+    let L = fk === 'all' ? base : base.filter((q) => tKind(q) === fk);
     if (qy) L = L.filter((q) => q.some((i) => [coName(i.co), i.buyer, i.supplier, i.product, i.invNo, blNo.get(i.id)].some((x) => String(x || '').toUpperCase().includes(qy))));
     const row = (l, v) => `<div class="fe-row"><span>${l}</span><b>${v}</b></div>`;
     const conf = (i) => (i.status === 'confirmed' ? `<span class="badge b-good">${I.check}Confirmed</span>` : '');
@@ -2304,8 +2334,9 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
       <span class="muted">Goods move left to right, numbered in order; money is paid back the other way. Amounts are net of VAT unless shown with VAT; cards are planned unless marked Confirmed.</span></div>`;
     let h = `<div class="card"><div class="card-head"><div><h2>Flow of goods, ${periodLabel(ui.period)}</h2><p class="sub">Each trade from the first supplier to the final buyer: one box per company, one card per invoice with its total. A purchase from another group company is that company's sale, so it is drawn once. "Keeps" is what a company earns on its sale (sale less cost, net of VAT), also per unit.</p></div>
       <div class="actions"><div class="seg"><button data-ui-set="flowKind=group|flowN=25" class="${kind === 'group' ? 'on' : ''}">Group trades<span class="cnt">${grp.length}</span></button><button data-ui-set="flowKind=all|flowN=25" class="${kind === 'all' ? 'on' : ''}">All trades<span class="cnt">${all.length}</span></button></div>
-      <input type="search" data-ui="flowQ" value="${esc(ui.flowQ || '')}" placeholder="Find a company, product, invoice or BL" style="min-width:260px"></div></div>${legend}`;
-    if (!L.length) h += `<p class="empty-in">${all.length ? 'No trades match.' : 'No invoices in this period. Click <b>Make the plan</b> in the Simple list.'}${kind === 'group' && !grp.length && all.length ? ' No trade here goes through more than one group company.' : ''}</p>`;
+      <div class="seg">${[['all', 'All kinds', base.length], ['VAT', 'VAT', nK('VAT')], ['BL', 'BL (export)', nK('BL')], ['HK', 'HK to HK', nK('HK')]].map(([k, l, n]) => `<button data-ui-set="flowCh=${k}|flowN=25" class="${fk === k ? 'on' : ''}" title="${k === 'VAT' ? 'Goods that start and end inside the UAE' : k === 'BL' ? 'Goods that leave on a BL, with every trade on their way' : k === 'HK' ? 'Bought and sold in Hong Kong' : ''}">${l}<span class="cnt">${n}</span></button>`).join('')}</div>
+      <input type="search" data-ui="flowQ" value=""${esc(ui.flowQ || '')}" placeholder="Find a company, product, invoice or BL" style="min-width:260px"></div></div>${legend}`;
+    if (!L.length) h += `<p class="empty-in">${all.length ? (fk !== 'all' && !qy ? `No ${fk === 'HK' ? 'HK to HK' : fk === 'BL' ? 'BL (export)' : 'VAT'} trades here.` : 'No trades match.') : 'No invoices in this period. Click <b>Make the plan</b> in the Simple list.'}${kind === 'group' && !grp.length && all.length ? ' No trade here goes through more than one group company.' : ''}</p>`;
     else h += `<div class="flows">${L.slice(0, lim).map(card).join('')}</div>${L.length > lim ? `<div style="margin-top:12px"><button class="btn" data-ui-set="flowN=${lim + 25}">Show 25 more <span class="muted">(${fmt(L.length - lim)} left)</span></button></div>` : ''}`;
     return h + '</div>';
   }
@@ -2566,6 +2597,44 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
     ['shipper', 'Shipper', 0, '', 'wide'], ['consignee', 'Consignee', 0, '', 'wide'], ['goods', 'Goods', 1, '', 'wide'], ['qty', 'Quantity', 1, 'number'], ['unit', 'Unit'], ['containers', 'Containers'], ['note', 'Note', 0, '', 'wide']];
   const blFlow = (tr) => { const z = tr[tr.length - 1]; return [tr[0].supplier || 'no supplier', ...tr.map((t) => coName(t.co)), z.buyer || 'no buyer'].map((x) => esc(short(x))).join(' <span class="muted">→</span> '); };
   const tStatus = (tr) => (tr.every((t) => t.status === 'confirmed') ? '<span class="badge b-good">Invoiced</span>' : tr.some((t) => t.status === 'confirmed') ? '<span class="badge b-warn">Partly invoiced</span>' : '<span class="badge b-acc">Planned</span>');
+  // ---- BL request (monthly, for the CEO): every BL the plan needs in a month, by product: how many BLs, the volume and
+  // the amount (the value of the goods as exported: the last sale on the BL, AED; no VAT on BL invoices). A BL is in the
+  // month it is needed (its first company's purchase). Real BLs already in show with their own number.
+  const brDefault = () => { const y = +state.plannerSettings.year, t = TODAY.slice(0, 7), n = addDays(TODAY.slice(0, 8) + '28', 7).slice(0, 7); const m = +t.slice(0, 4) === y ? t : +n.slice(0, 4) === y ? n : +t.slice(0, 4) < y ? `${y}-01` : `${y}-12`; return 'M' + m.slice(5, 7); };
+  function blRequest(m, cosL) {
+    const range = periodRange(m), ids = new Set(cosL.map((c) => c.id)), y = +state.plannerSettings.year;
+    const bls = blPools([`${y - 1}-10-01`, `${y + 1}-03-31`]).filter((b) => inRange(b.date, range) && b.trades.some((t) => ids.has(t.co)));
+    const rows = bls.map((b) => {
+      const f = b.trades[0], z = b.trades[b.trades.length - 1], R = b.bill;
+      const product = R ? (billProduct(R, b.trades.map((t) => t.co)) || {}).name || R.goods : f.product || '';
+      const qty = R && +R.qty ? +R.qty : +f.qty || null, unit = R && +R.qty ? normUnit(R.unit) || R.unit : f.unit || '';
+      return { b, no: b.no, real: !!R, date: b.date, product, cat: catOf(product, R ? '' : f.productId), qty, unit,
+        amount: r2(+z.net || 0), cost: r2(+b.cost || 0), from: f.supplier || '', to: z.buyer || '', cos: b.trades.map((t) => short(coName(t.co))).join(' → '), trades: b.trades.length,
+        status: R ? 'Real BL in' : b.date < TODAY ? 'Overdue' : 'To request' };
+    }).sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+    const by = new Map();
+    rows.forEach((r) => { const k = pk(r.product) + '|' + (r.unit || ''); const g = by.get(k) || by.set(k, { product: r.product || 'Goods not set', cat: r.cat, unit: r.unit, n: 0, qty: 0, noQty: 0, amount: 0, real: 0 }).get(k); g.n++; if (r.qty) g.qty += r.qty; else g.noQty++; g.amount += r.amount; if (r.real) g.real++; });
+    const prods = [...by.values()].sort((a, b) => b.amount - a.amount);
+    return { range, rows, prods, n: rows.length, amount: rows.reduce((a, r) => a + r.amount, 0), real: rows.filter((r) => r.real).length };
+  }
+  function exportBlRequest() {
+    const m = ui.brMonth || brDefault(), cosL = scopeCos(), R = blRequest(m, cosL), label = periodLabel(m), scope = cosL.length === state.groupCos.length ? 'all group companies' : cosL.length === 1 ? cosL[0].name : `${cosL.length} companies`;
+    const B = XL.book(`BL request, ${label}`), span = `${dLabel(R.range[0])} – ${dLabel(R.range[1])}`;
+    const note = 'amount = value of the goods as exported (the last sale on the BL), AED; BL invoices carry no VAT';
+    xlTable(B, 'BL request', { title: `BL request, ${label}`, sub: `${span}  |  ${scope}  |  ${R.n} BLs, ${R.real} already in  |  ${note}  |  prepared ${dLabel(TODAY)}`, footer: `BL request, ${label}`, portrait: true,
+      cols: [44, 16, 10, 16, 9, 20, 34], head: ['Product', 'Category', 'BLs', 'Volume', 'Unit', 'Amount (AED)', 'Note'],
+      align: ['', '', 'r', 'r', 'c', 'r', ''], types: ['', '', 'i', 'i', 'c', 'm', ''],
+      rows: R.prods.map((g) => [g.product, g.cat || '', g.n, g.qty ? r2(g.qty) : '', g.unit || '', r2(g.amount), g.noQty ? `volume of ${g.noQty} BL${g.noQty > 1 ? 's' : ''} not known: no rate for this product` : '']),
+      cellStyle: (c) => (c === 0 ? { b: 1, color: XS.NAVY } : c === 5 ? { b: 1 } : c === 6 ? { color: XS.MUTED, i: 1 } : null), total: { label: 'Total', sum: [2, 5] } });
+    xlTable(B, 'BLs', { title: `BLs needed, ${label}`, sub: `${span}  |  ${scope}  |  one row per BL, in the order needed  |  ${note}`, footer: `BLs, ${label}`,
+      cols: [14, 13, 13, 40, 14, 10, 18, 40, 60, 40], head: ['BL', 'Status', 'Needed by', 'Product', 'Volume', 'Unit', 'Amount (AED)', 'Bought from', 'Companies', 'Sold to'],
+      align: ['', 'c', 'c', '', 'r', 'c', 'r', '', '', ''], types: ['', 'c', 'd', '', 'i', 'c', 'm', '', '', ''],
+      rows: R.rows.map((r) => [r.no, r.status, r.date, r.product, r.qty != null ? r.qty : '', r.unit || '', r.amount, r.from, r.cos, r.to]),
+      cellStyle: (c, v) => (c === 0 ? { b: 1, color: XS.NAVY } : c === 1 ? (v === 'Real BL in' ? { color: XS.GREEN } : v === 'Overdue' ? { b: 1, color: XS.AMBER } : null) : c === 6 ? { b: 1 } : null),
+      total: { label: 'Total', count: 1, sum: [6] } });
+    B.save(`BL request ${label} ${TODAY}.xlsx`);
+    toast(`BL request for ${label} exported: ${R.n} BLs, AED ${fmt(R.amount)}.`);
+  }
   function viewBills() {
     const S = state.plannerSettings, E = ui.billEdit ? billById(ui.billEdit) : null, val = (k) => esc(E && E[k] != null ? E[k] : k === 'unit' ? 'MT' : '');
     const names = [...new Set(state.productList.map((p) => p.name))].sort();
@@ -2585,9 +2654,9 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
         else {
           const M = billMatches(b), top = M.slice(0, 3), rest = M.slice(3, 40);
           on = `<span class="badge b-warn">Not on the plan</span>`;
-          sub = (top.length ? `<div class="bmatch">${top.map((m) => `<div class="bm"><button class="btn sm" data-act="bill-assign" data-bill="${b.id}" data-t="${m.p.trades[0].id}">Put on ${esc(m.p.no)}</button><span>${blFlow(m.p.trades)}<br><span class="small muted">${esc(m.p.trades[0].product || 'no product')}${+m.p.trades[0].qty ? `, ${fmt(m.p.trades[0].qty)} ${esc(m.p.trades[0].unit || '')}` : ''}; needed ${dLabel(m.p.date)}: ${esc(m.why.join(', '))}</span></span></div>`).join('')}</div>`
+          sub = (top.length ? `<div class="bmatch">${top.map((m) => `<div class="bm"><button class="btn sm" data-act="bill-assign" data-bill="${b.id}" data-t="${poolLead(m.p).id}">Put on ${esc(m.p.no)}</button><span>${blFlow(m.p.trades)}<br><span class="small muted">${esc(m.p.trades[0].product || 'no product')}${+m.p.trades[0].qty ? `, ${fmt(m.p.trades[0].qty)} ${esc(m.p.trades[0].unit || '')}` : ''}; needed ${dLabel(m.p.date)}: ${esc(m.why.join(', '))}</span></span></div>`).join('')}</div>`
             : '<div class="small muted" style="margin-top:4px">No planned BL is close to it (date, goods, quantity).</div>')
-            + (rest.length ? `<select data-billpick="${b.id}" style="margin-top:6px;max-width:340px"><option value="">Another planned BL…</option>${rest.map((m) => `<option value="${m.p.trades[0].id}">${esc(m.p.no)}, ${dLabel(m.p.date)}, ${esc(short(coName(m.p.co)))}, ${esc(m.p.trades[0].product || '')}</option>`).join('')}</select>` : '');
+            + (rest.length ? `<select data-billpick="${b.id}" style="margin-top:6px;max-width:340px"><option value="">Another planned BL…</option>${rest.map((m) => `<option value="${poolLead(m.p).id}">${esc(m.p.no)}, ${dLabel(m.p.date)}, ${esc(short(coName(m.p.co)))}, ${esc(m.p.trades[0].product || '')}</option>`).join('')}</select>` : '');
           if (ui.billNew === b.id) {
             const cap = Math.max(1, Math.round(+S.blShare || 1)), P = billProduct(b, state.groupCos.map((c) => c.id)), cos = state.groupCos.filter((c) => !services(c.id));
             const rt = routeOf(b), pre = rt ? [rt.F, rt.T].filter(Boolean).map((c) => c.id) : [];
@@ -2604,6 +2673,13 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
           + (sub ? `<tr class="bsub"><td></td><td colspan="7"><div class="small"><b>Which planned BL is it?</b> The closest by date, goods, quantity, shipper and consignee:</div>${sub}</td></tr>` : '');
       }).join('')}</tbody></table></div>`;
     h += '</div>';
+    // the monthly BL request
+    { const m = ui.brMonth || brDefault(), R = blRequest(m, scopeCos()), y = state.plannerSettings.year;
+      h += `<div class="card"><div class="card-head"><div><h2>BL request, ${periodLabel(m)}</h2><p class="sub">For the CEO: every BL the plan needs in the month, by product, with its volume and amount (the value of the goods as exported, AED; no VAT on BL invoices). ${R.n ? `${R.n} BL${R.n > 1 ? 's' : ''}, AED ${fmt(R.amount)}${R.real ? `; ${R.real} already in` : ''}.` : ''}${R.prods.some((g) => g.noQty) ? ` The volume of a planned BL comes from its product's rate: ${R.prods.filter((g) => g.noQty).length} product${R.prods.filter((g) => g.noQty).length > 1 ? 's' : ''} here have no rate in Products & rates yet, so their volume is not known.` : ''}</p></div>
+        <div class="actions"><select data-ui="brMonth" aria-label="Month">${MN.map((x, k) => { const v = 'M' + String(k + 1).padStart(2, '0'); return `<option value="${v}" ${v === m ? 'selected' : ''}>${x} ${y}</option>`; }).join('')}</select><button class="btn" data-act="bl-request" ${R.n ? '' : 'disabled'}>${I.up}Export</button></div></div>
+        ${R.n ? `<div class="tw"><table class="brq"><thead><tr><th>Product</th><th>Category</th><th class="num">BLs</th><th class="num">Volume</th><th class="num">Amount (AED)</th></tr></thead><tbody>
+        ${R.prods.map((g) => `<tr><td><b>${esc(g.product)}</b></td><td class="small muted">${esc(g.cat || '–')}</td><td class="num">${g.n}${g.real ? ` <span class="small muted">(${g.real} in)</span>` : ''}</td><td class="num">${g.qty ? fmt(r2(g.qty), g.qty % 1 ? 2 : 0) + ' <span class="muted small">' + esc(g.unit || '') + '</span>' : ''}${g.noQty ? `<span class="small muted">${g.qty ? ` + ${g.noQty} BL${g.noQty > 1 ? 's' : ''}` : ''} no rate</span>` : ''}</td><td class="num"><b>${fmt(g.amount)}</b></td></tr>`).join('')}
+        <tr class="tot"><td><b>Total</b></td><td></td><td class="num"><b>${R.n}</b></td><td></td><td class="num"><b>${fmt(R.amount)}</b></td></tr></tbody></table></div>` : '<div class="empty-in">No BL is needed this month in the plan.</div>'}</div>`; }
     // the planned BLs still waiting for a real one
     const range = periodRange(ui.period), ids = new Set(scopeCos().map((c) => c.id));
     const wait = blPools(range).filter((b) => !b.bill && b.trades.some((t) => ids.has(t.co)));
@@ -3135,6 +3211,7 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
         save(); render(); const off = projGaps().filter(offProj).length;
         toast((r.changed ? `Plan brought back to projection: ${[r.added ? `AED ${fmt(r.added)} planned` : '', r.trimmed ? `AED ${fmt(r.trimmed)} taken off later planned invoices` : ''].filter(Boolean).join(', ')}.` : 'Nothing to change.') + (off ? ` ${off} company quarter${off > 1 ? 's' : ''} still off: see why in the panel.` : ' Every company is on projection.'));
       },
+      'bl-request'() { exportBlRequest(); },
       'bill-save'() {
         const g = (k) => { const e = document.getElementById('bf-' + k); return e ? e.value.trim() : ''; };
         const d = {}; BLF.forEach(([k]) => (d[k] = g(k))); d.qty = num(d.qty); d.no = d.no.toUpperCase();
@@ -3294,6 +3371,9 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
     fixState();
     if (state.dataEpoch !== DATA_EPOCH) { const fresh = emptyState(); Object.keys(fresh).forEach((k) => (state[k] = fresh[k])); state.dataEpoch = DATA_EPOCH; save(); }
     const q = Math.ceil((now.getMonth() + 1) / 3); ui.period = now.getFullYear() === state.plannerSettings.year ? 'Q' + q : 'Q1';
+    // planned group-company sides whose kind does not follow the goods (see linkChannel): put right once, on opening
+    { const byId = new Map(state.invPlan.map((i) => [i.id, i]));
+      if (state.invPlan.some((F) => F.linkOf && byId.has(F.linkOf) && F.status === 'suggested' && !F.manual && !regLocked(F) && F.channel !== linkChannel(byId.get(F.linkOf), F.linkSide))) save(); }
     render();
     if (Store.mode === 'server') { setInterval(() => Store.poll(), 20000); setInterval(checkVersion, 120000); }
   })();

@@ -2,6 +2,19 @@
 
 The version on screen (sidebar, under the app name) is the one in `app/version.js`. Every release is tagged `vX.Y.Z` in git.
 
+## v2.33.0 – 30 Dec 2026
+- The kind of an invoice goes by where the goods go. Goods that leave on a BL make every trade on their way a BL
+  invoice (no VAT), also the sales between group companies in the UAE before the export: a group company's sale to
+  the exporter was planned as a VAT invoice and is now a BL invoice, bought from an HK or overseas supplier when the
+  company has one ("Chains start" set to outside the UAE). VAT only when the goods start and end inside the UAE; HK to
+  HK only when both ends are in Hong Kong. Plans made before are put right when the app is opened, and the plan is
+  then kept on projection.
+- The group company's side of an export is on the exporter's BL (one BL, not two); a real BL goes on the export.
+- Flow diagram: filter by kind (VAT, BL, HK to HK), with counts.
+- Monthly BL request for the CEO (Bills of lading page): the BLs the plan needs in a month, by product, with the number
+  of BLs, volume and amount (the value of the goods as exported); Excel export with a summary and one row per BL.
+  Volume needs the product's rate in Products & rates.
+
 ## v2.32.0 – 30 Dec 2026
 - The plan is kept on projection after every change, whatever it is: a real BL, an invoice raised outside the plan or
   changed by hand, one deleted, a group-company side added or dropped. Each company's quarter that is off is brought
