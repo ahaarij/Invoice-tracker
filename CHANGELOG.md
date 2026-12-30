@@ -2,6 +2,24 @@
 
 The version on screen (sidebar, under the app name) is the one in `app/version.js`. Every release is tagged `vX.Y.Z` in git.
 
+## v2.32.0 – 30 Dec 2026
+- The plan is kept on projection after every change, whatever it is: a real BL, an invoice raised outside the plan or
+  changed by hand, one deleted, a group-company side added or dropped. Each company's quarter that is off is brought
+  back: what is missing gets new planned invoices (or a later planned one made bigger when it is below the minimum
+  invoice), and when one kind (VAT, export, HK) cannot take it, the others do; what is over comes off later planned
+  invoices, then off planned BL chains (every company on the chain by the same share) and off the other company's
+  invoice behind a group-company side. It goes on until the plan is stable.
+- Never changed: confirmed and hand-made invoices, trades on real BLs, invoices in approved registers, and dates already
+  past. New planned invoices never go into a week whose register is approved.
+- Missed invoices: a planned invoice not confirmed 5 business days (a setting) after its date counts as not raised; it
+  stays, marked missed, and its amount is planned again. Confirmed late, it counts again and later planned invoices
+  make room for it.
+- A finished quarter's shortfall or excess is carried into the rest of the year (a setting).
+- The clear buttons hold the kinds they cleared until "Make the plan". Only quarters already planned are kept.
+- "On projection" panel (Invoice planning): where every company's quarters stand, what was missed and carried, and for
+  any still off, why the plan cannot fix it (for example no VAT-registered UAE buyers in the mapping, or what is over
+  is all group-company sides and real invoices). It can be switched off, with "Check now" to run it by hand.
+
 ## v2.31.0 – 30 Dec 2026
 - A BL whose shipper or consignee is a group company names a trade (one group company to another, or a group company to an
   outside buyer, or an outside supplier to a group company). On "Add BL" it goes straight onto the planned BL that has

@@ -405,3 +405,9 @@ table.bills tr:has(+ tr.bsub) td { border-bottom: 0; }
 table.bills td.wrap.small { max-width: 170px; }
 table.bills td.bact { width: 84px; }
 .bnew select { max-width: 180px; }
+
+/* On projection panel */
+.proj-card h2 svg { width: 16px; height: 16px; vertical-align: -2px; color: var(--good); }
+.proj-card.warn h2 svg { color: var(--warn); }
+.proj-card .short { color: var(--bad); } .proj-card .over { color: var(--warn); }
+.kind .miss { color: var(--bad); font-weight: 600; }

@@ -12,6 +12,9 @@
     year: 2027, vatRate: 0.05, margin: 0.02, saleCredit: 60, purchaseCredit: 60, spread: 0.2,
     avgInvoice: { VAT: 500000, BL: 1500000, HK: 1000000 }, repeat: { UAE: 7, HK: 4 }, weekend: [0, 6],
     mix: { VAT: 50, BL: 25, HK: 25 }, leadDays: 5, cashGap: 5, hkShare: 0.3, blShare: 5, blDays: 14, chainGap: 2, chainIn: 'outside', chainV: 1, chainUnit: 85, chainStep: 5,
+    // keeping the plan on projection after every change; planned invoices not confirmed missDays business days after their
+    // date count as missed; a finished quarter's shortfall (or excess) is carried into the rest of the year
+    autoBal: true, missDays: 5, carry: true, autoHold: {}, planned: {},
   });
   const emptyState = () => ({
     // own key names, so data saved by the earlier tracker (companies, invoices, settings, ...) is never overwritten
@@ -115,7 +118,18 @@
   let saveTimer = null, saveStatus = ['Saved', false];
   function setSaveStatus(t, bad) { saveStatus = [t, !!bad]; const el = document.getElementById('save-status'); if (el) { el.textContent = t; el.style.color = bad ? '#ff9b8f' : ''; } }
   function save() {
+    cqCache = null;
     try { syncLinks(); } catch (e) { console.error('group links', e); }
+    try {
+      // the plan back on projection, and the group sides of what that changed (a few rounds at most)
+      let made = { added: 0, trimmed: 0, cos: new Set() };
+      const t0 = Date.now();
+      for (let k = 0; k < 12 && Date.now() - t0 < 4000; k++) { const r = keepOnProjection(); if (!r.changed) break; made.added += r.added; made.trimmed += r.trimmed; r.cos.forEach((c) => made.cos.add(c)); syncLinks(); }
+      if (made.cos.size) {
+        autoNote = `Plan kept on projection: ${[made.added ? `AED ${fmt(made.added)} planned again` : '', made.trimmed ? `AED ${fmt(made.trimmed)} taken off later planned invoices` : ''].filter(Boolean).join(', ')} (${[...made.cos].map((c) => short(coName(c))).slice(0, 4).join(', ')}${made.cos.size > 4 ? ' …' : ''}).`;
+        setTimeout(() => { if (autoNote) toast(''); }, 0);
+      }
+    } catch (e) { console.error('keep on projection', e); }
     clearTimeout(saveTimer);
     if (Store.mode === 'server') { setSaveStatus('Saving…'); saveTimer = setTimeout(() => Store.push(), 600); return; }
     saveTimer = setTimeout(() => DB.set('state', state).catch((e) => toast('Could not save: ' + e.message)), 200);
@@ -153,7 +167,8 @@
   const daysBetween = (a, b) => Math.round((new Date(b + 'T00:00:00Z') - new Date(a + 'T00:00:00Z')) / 864e5);
   const now = new Date(); const TODAY = isoUTC(new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate())));
   const pick = (a) => a[Math.floor(Math.random() * a.length)];
-  function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('show'), Math.max(4000, String(msg).length * 50)); }
+  let autoNote = '';
+  function toast(msg) { if (autoNote) { msg = String(msg) + ' ' + autoNote; autoNote = ''; } const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('show'), Math.max(4000, String(msg).length * 50)); }
   const DROP = new Set(['LLC', 'LIMITED', 'LTD', 'CO', 'PVT', 'L', 'C']);
   const FIX = { TRADIN: 'TRADING' };
   // a name's words, upper case, without LLC / Ltd / Co; a plural S is dropped ("Metals" = "Metal")
@@ -419,7 +434,7 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
     const sales = state.invPlan.filter((i) => cos.has(i.co) && inRange(i.date, range)).sort((a, b) => coName(a.co).localeCompare(coName(b.co)) || a.date.localeCompare(b.date));
     const target = (c) => (allocOk(c.id) ? (oneWk ? weekTarget(c.id, oneWk) : projFor(c.id, null, ui.period) || 0) : 0);
     const T0 = oneWk ? (note ? 'Weekly invoice register, approved' : 'Weekly invoice register, draft') : 'Invoice plan', B = XL.book(`${T0}, ${label}`), st = (s) => ({ Confirmed: { b: 1, color: XS.GREEN }, Planned: { color: XS.AMBER, i: 1 } })[s];
-    const status = (i) => (i.status === 'confirmed' ? 'Confirmed' : 'Planned');
+    const status = (i) => (i.status === 'confirmed' ? 'Confirmed' : isMissed(i) ? 'Missed' : 'Planned');
 
     // ---- Summary: headline figures, then one row per company
     const per = cosL.map((c) => {
@@ -582,7 +597,7 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
     flagCache = { list, byRow, byCo, use };
     return flagCache;
   }
-  const invalidate = () => { flagCache = null; dealsMemo.clear(); dealSets.clear(); };
+  const invalidate = () => { flagCache = null; dealsMemo.clear(); dealSets.clear(); cqCache = null; };
 
   // ================================================================ 2. projection
   const QS = ['Q1', 'Q2', 'Q3', 'Q4'];
@@ -1302,7 +1317,7 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
   // quarter stays on its projection
   function makeRoom(F, gm) {
     if (+F.date.slice(0, 4) !== +state.plannerSettings.year) return;
-    const q = qOf(F.date), r = periodRange(q), sum = (L) => L.reduce((s, x) => s + (+x.net || 0), 0), mine = () => state.invPlan.filter((x) => x.co === F.co && inRange(x.date, r));
+    const q = qOf(F.date), r = periodRange(q), sum = (L) => L.reduce((s, x) => s + (+x.net || 0), 0), cut = missCut(), projFor = aimFor, mine = () => state.invPlan.filter((x) => x.co === F.co && inRange(x.date, r) && counts(x, cut));
     const same = mine().filter((x) => x.channel === F.channel);
     const o1 = Math.min(sum(same) - projFor(F.co, F.channel, q), +F.net || 0); if (o1 > 1) takeOff(F.co, same.filter((x) => x !== F), o1, gm);
     const o2 = Math.min(sum(mine()) - projFor(F.co, null, q), +F.net || 0); if (o2 > 1) takeOff(F.co, mine().filter((x) => x.channel !== F.channel), o2, gm);
@@ -1311,7 +1326,7 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
   // chained or group-linked invoices.
   function takeOff(coId, L, over, gm) {
     const linked = new Set(state.invPlan.filter((x) => x.linkOf).map((x) => x.linkOf)), mn = Math.max(minSale(coId), 1000);
-    const cands = L.filter((x) => x.status === 'suggested' && !x.manual && !x.chain && !x.linkOf && !linked.has(x.id) && !linkNeeds(x, gm).length)
+    const cands = L.filter((x) => x.status === 'suggested' && !x.manual && !x.chain && !x.linkOf && !x.bill && !regLocked(x) && x.date >= TODAY && !linked.has(x.id) && !linkNeeds(x, gm).length)
       .map((x) => [Math.random(), x]).sort((a, b) => a[0] - b[0]).map((x) => x[1]);
     for (const x of cands) {
       if (over <= 1) break;
@@ -1319,14 +1334,185 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
       over -= +x.net || 0; state.invPlan = state.invPlan.filter((y) => y !== x);
     }
   }
+  // ---- keeping the plan on projection. Whatever happens (a real BL, an invoice raised outside the plan, one changed,
+  // deleted or never raised), each company's quarters are brought back to their projection with planned invoices:
+  // short, new planned invoices are added (or a later one made bigger when what is missing is below the minimum
+  // invoice); over, later planned invoices are trimmed or dropped. Real invoices (confirmed, added or changed by hand,
+  // on a real BL, in an approved register) and dates already past are never touched. It runs after every change.
+  //   missed: a planned invoice still not confirmed missDays business days after its date did not happen. It stays,
+  //   marked missed, counts for nothing, and its amount is planned again; confirmed late, it counts again and later
+  //   planned invoices make room for it.
+  //   carry: what a finished quarter ended short of (or over) its projection is shared over the quarters left in the year.
+  //   held: a kind cleared with the clear buttons is not planned again until "Make the plan".
+  const missCut = () => bizAdd(TODAY, -Math.max(0, Math.round(+state.plannerSettings.missDays || 0)));
+  const counts = (i, cut) => !(i.status === 'suggested' && !i.manual && !i.bill && i.date < cut);
+  const isMissed = (i) => !counts(i, missCut());
+  const qOver = (q) => periodRange(q)[1] < TODAY;
+  let cqCache = null;
+  function countedQ() {
+    if (cqCache) return cqCache;
+    const m = new Map(), y = String(state.plannerSettings.year), cut = missCut();
+    state.invPlan.forEach((i) => { if (!i.date || i.date.slice(0, 4) !== y || !counts(i, cut)) return; const k = i.co + '|' + qOf(i.date) + '|' + i.channel; m.set(k, (m.get(k) || 0) + (+i.net || 0)); });
+    return (cqCache = m);
+  }
+  function carryIn(co, ch, q) {
+    if (!state.plannerSettings.carry || qOver(q)) return 0;
+    const done = QS.filter(qOver), left = QS.filter((x) => !qOver(x)); if (!done.length || !left.length) return 0;
+    const m = countedQ();
+    return done.reduce((a, x) => a + projFor(co, ch, x) - (m.get(co + '|' + x + '|' + ch) || 0), 0) / left.length;
+  }
+  // what the plan aims at: the projection, plus what is carried in from finished quarters
+  function aimFor(co, ch, p) {
+    if (!ch) return CHS.reduce((a, c) => a + aimFor(co, c, p), 0);
+    if (p === 'Y') return QS.reduce((a, q) => a + aimFor(co, ch, q), 0);
+    if (p[0] === 'Q') return Math.max(0, projFor(co, ch, p) + carryIn(co, ch, p));
+    return aimFor(co, ch, 'Q' + Math.ceil(+p.slice(1) / 3)) / 3;
+  }
+  const holdKey = (co, q, ch) => co + '|' + q + '|' + ch;
+  // a quarter is kept on projection once it is planned: "Make the plan" was pressed for it, or (plans made before this)
+  // at least half of its aim is already planned or raised
+  const plannedQ = (co, q, have, aim) => !!((state.plannerSettings.planned || {})[co + '|' + q] || (aim > 0 && have >= aim * 0.5));
+  const onTol = (co) => Math.max(1000, 1);   // AED: closer than this is on projection
+  // a later planned invoice of that kind made bigger by a small amount (below the minimum invoice)
+  function grow(co, ch, r, amt) {
+    const linked = new Set(state.invPlan.filter((x) => x.linkOf).map((x) => x.linkOf));
+    const L = state.invPlan.filter((x) => x.co === co && x.channel === ch && inRange(x.date, r) && x.date >= TODAY && x.status === 'suggested' && !x.manual && !x.chain && !x.linkOf && !x.bill && !regLocked(x) && !linked.has(x.id));
+    if (!L.length) return false;
+    const x = L.sort((a, b) => (+a.net || 0) - (+b.net || 0))[0]; priceInvoice(x, (+x.net || 0) + amt); schedule(x);
+    return true;
+  }
+  const free = (x) => x.status === 'suggested' && !x.manual && !x.bill && !regLocked(x) && x.date >= TODAY && (!x.purchaseDate || x.purchaseDate >= TODAY);
+  function scaleChain(g, f) {
+    g.sort((a, b) => (a.chainPos || 0) - (b.chainPos || 0));
+    g.forEach((t) => { if (+t.qty > 0 && +t.rate > 0) { t.qty = Math.max(1, Math.round(+t.qty * f)); t.net = r2(t.qty * t.rate); } else t.net = Math.round((+t.net || 0) * f); t.gross = r2(t.net + (+t.vat || 0)); });
+    g.forEach((t, k) => { if (k) t.costNet = +g[k - 1].net || 0; else { t.costNet = r2((+t.costNet || 0) * f); t.costVat = r2((+t.costVat || 0) * f); } t.costGross = r2(t.costNet + (+t.costVat || 0)); });
+  }
+  function shrinkTied(co, r, over, gm) {
+    const mn = Math.max(minSale(co), 1000);
+    // BL chains, the biggest share first
+    const C = new Map(); state.invPlan.forEach((t) => { if (t.chain) { if (!C.has(t.chain)) C.set(t.chain, []); C.get(t.chain).push(t); } });
+    const mine = [...C.values()].map((g) => [g, g.find((t) => t.co === co && inRange(t.date, r))]).filter(([g, x]) => x && g.every(free)).sort((a, b) => b[1].net - a[1].net);
+    for (const [g, x] of mine) {
+      if (over <= onTol(co)) break;
+      const take = Math.min(over, (+x.net || 0) - mn); if (take <= 1) continue;
+      const b = +x.net; scaleChain(g, (b - take) / b); over -= b - x.net;
+    }
+    // group-company sides: the other company's invoice they follow is made smaller
+    const sides = state.invPlan.filter((F) => F.co === co && F.linkOf && inRange(F.date, r) && F.status === 'suggested' && !F.manual);
+    for (const F of sides) {
+      if (over <= onTol(co)) break;
+      const M = state.invPlan.find((x) => x.id === F.linkOf); if (!M || M.chain || !free(M) || !(+M.net > 0) || !(+F.net > 0)) continue;
+      const k = +F.net / +M.net, cut = Math.min(over / k, +M.net - Math.max(minSale(M.co), 1000)); if (cut <= 1) continue;
+      priceInvoice(M, +M.net - cut); schedule(M); syncLink(F, M); over -= cut * k;
+    }
+  }
+  // one company's quarter back on its target; returns what was added and taken off
+  function fixQuarter(co, q, gm, hold) {
+    const r = periodRange(q), cut = missCut(), sum = (X) => X.reduce((a, x) => a + (+x.net || 0), 0);
+    const L = () => state.invPlan.filter((i) => i.co === co && inRange(i.date, r) && counts(i, cut)), Lc = (ch) => L().filter((i) => i.channel === ch);
+    const T = aimFor(co, null, q), t0 = sum(L());
+    let trimmed = 0;
+    CHS.forEach((ch) => { const o = sum(Lc(ch)) - aimFor(co, ch, q); if (o > onTol(co)) { const b = sum(L()); takeOff(co, Lc(ch), o, gm); trimmed += b - sum(L()); } });
+    { const o = sum(L()) - T; if (o > onTol(co)) { const b = sum(L()); takeOff(co, L(), o, gm); trimmed += b - sum(L()); } }
+    // still over: a planned BL chain it is on is made smaller (every company on it by the same share), or the other
+    // company's planned invoice behind one of its group-company sides; those companies then make up for it
+    { const o = sum(L()) - T; if (o > onTol(co)) { const b = sum(L()); shrinkTied(co, r, o, gm); trimmed += b - sum(L()); } }
+    let added = 0;
+    CHS.forEach((ch) => {
+      if (hold[holdKey(co, q, ch)]) return;
+      const cap = () => Math.min(aimFor(co, ch, q) - sum(Lc(ch)), T - sum(L()));
+      if (cap() <= onTol(co)) return;
+      const b = sum(L()); suggest(co, ch, q, cap());
+      if (cap() > 1) grow(co, ch, r, cap());
+      added += sum(L()) - b;
+    });
+    // the total still short (a kind with no buyers or suppliers, or held): the other kinds take it, past their own share
+    // (what a held kind is short waits for "Make the plan")
+    const heldShort = () => CHS.filter((ch) => hold[holdKey(co, q, ch)]).reduce((a, ch) => a + Math.max(0, aimFor(co, ch, q) - sum(Lc(ch))), 0);
+    CHS.forEach((ch) => {
+      const rest = T - sum(L()) - heldShort(); if (rest <= onTol(co) || hold[holdKey(co, q, ch)]) return;
+      const b = sum(L()); suggest(co, ch, q, rest, true);
+      if (T - sum(L()) > 1) grow(co, ch, r, T - sum(L()));
+      added += sum(L()) - b;
+    });
+    respace(co);
+    return { added, trimmed, moved: Math.abs(sum(L()) - t0) > 1 || added > 1 || trimmed > 1 };
+  }
+  // where each company's quarters stand against their targets (only the quarters with a plan, not over)
+  function projGaps(onlyCo, onlyQ) {
+    const S = state.plannerSettings, cut = missCut(), out = [];
+    cqCache = null;
+    state.groupCos.forEach((c) => QS.forEach((q) => {
+      if (qOver(q) || (onlyCo && (c.id !== onlyCo || q !== onlyQ))) return;
+      const r = periodRange(q), mine = state.invPlan.filter((i) => i.co === c.id && inRange(i.date, r));
+      if (!mine.length) return;
+      const per = CHS.map((ch) => { const have = mine.filter((i) => i.channel === ch && counts(i, cut)).reduce((a, i) => a + (+i.net || 0), 0), t = aimFor(c.id, ch, q); return { ch, have, t, gap: t - have, held: !!(S.autoHold || {})[holdKey(c.id, q, ch)] }; });
+      const have = per.reduce((a, x) => a + x.have, 0), t = per.reduce((a, x) => a + x.t, 0);
+      if (!plannedQ(c.id, q, mine.reduce((a, i) => a + (+i.net || 0), 0), t)) return;   // missed ones count here: they were planned
+      out.push({ c, q, per, have, t, gap: t - have, missed: mine.filter((i) => !counts(i, cut)).length, carry: CHS.reduce((a, ch) => a + carryIn(c.id, ch, q), 0), alloc: allocOk(c.id) });
+    }));
+    return out;
+  }
+  // off projection: the quarter's total is off (the kinds may differ from their own projections when group sides or
+  // real invoices force it; the plan still keeps the total)
+  const offProj = (g) => g.alloc && Math.abs(g.gap) > Math.max(onTol(g.c.id), g.t * 0.001);   // within 0.1% is on projection
+  const mixOff = (g) => g.per.some((x) => !x.held && Math.abs(x.gap) > Math.max(onTol(g.c.id), g.t * 0.02));
+  // after every change: the quarters off target are brought back (each one tried again only once something changes)
+  let balancing = false; const balMemo = new Map();
+  function keepOnProjection(force) {
+    const S = state.plannerSettings, res = { changed: false, added: 0, trimmed: 0, cos: new Set() };
+    if (balancing || (!S.autoBal && !force) || !state.invPlan.length || !state.vatReg.length) return res;
+    balancing = true;
+    try {
+      const gm = new Map(state.groupCos.map((c) => [ekey(c.name), c])), hold = S.autoHold || {};
+      projGaps().filter((g) => g.alloc && (offProj(g) || mixOff(g))).forEach((g) => {
+        const key = g.c.id + '|' + g.q, sig = g.per.map((x) => Math.round(x.have / 100) + ':' + Math.round(x.t / 100)).join(',');
+        if (!force && balMemo.get(key) === sig) return;
+        const r = fixQuarter(g.c.id, g.q, gm, hold); cqCache = null;
+        if (r.moved) { res.changed = true; res.added += r.added; res.trimmed += r.trimmed; res.cos.add(g.c.id); }
+        const after = projGaps(g.c.id, g.q)[0];
+        balMemo.set(key, after ? after.per.map((x) => Math.round(x.have / 100) + ':' + Math.round(x.t / 100)).join(',') : '');
+      });
+    } finally { balancing = false; cqCache = null; }
+    return res;
+  }
+  // why a quarter is still off target, in words
+  function gapWhy(g) {
+    if (!g.alloc) return ['not allocated (VAT registration)'];
+    const tol = onTol(g.c.id), out = [];
+    if (g.gap < -tol) {
+      // over: what the plan cannot take off
+      const r = periodRange(g.q), cut = missCut(), gm = new Map(state.groupCos.map((c) => [ekey(c.name), c])), masters = new Set(state.invPlan.filter((x) => x.linkOf).map((x) => x.linkOf));
+      const kinds = [['confirmed or added by hand', (x) => x.status === 'confirmed' || x.manual], ['on real BLs', (x) => x.bill], ['in approved registers', (x) => regLocked(x)],
+        ['group-company sides (they follow the other company\'s invoice)', (x) => x.linkOf || masters.has(x.id) || linkNeeds(x, gm).length], ['in BL chains', (x) => x.chain], ['dated before today', (x) => x.date < TODAY]];
+      const tot = kinds.map(() => 0);
+      state.invPlan.forEach((x) => { if (x.co !== g.c.id || !inRange(x.date, r) || !counts(x, cut)) return; const k = kinds.findIndex(([, f]) => f(x)); if (k >= 0) tot[k] += +x.net || 0; });
+      out.push(`AED ${fmt(-g.gap)} over${state.plannerSettings.autoBal ? ', and nothing planned is left to take off' : ' (automatic adjustment is off: "Check now")'}. It is made of: ${kinds.map(([l], k) => (tot[k] > 1 ? `${l} AED ${fmt(tot[k])}` : '')).filter(Boolean).join('; ')}.`);
+    } else if (g.gap > tol) {
+      g.per.filter((x) => x.gap > tol).forEach((x) => out.push(`${CH[x.ch]}: AED ${fmt(x.gap)} short; ${x.held ? 'cleared with the clear button, so not planned again until "Make the plan"' : suggestWhy(g.c.id, x.ch, g.q, Math.min(x.gap, g.gap))}`));
+      if (!out.length) out.push(`AED ${fmt(g.gap)} short, spread over its kinds`);
+      if (!g.per.some((x) => x.held && x.gap > tol)) out.push('the other kinds could not take it either');
+    }
+    return out;
+  }
+  // the reason suggest gives for not planning, without planning anything
+  function suggestWhy(co, ch, q, gap) {
+    if (!allocOk(co)) return 'not allocated (VAT registration)';
+    const el = eligible(co, ch), elAny = eligible(co, ch, true);
+    if (!el.buyers.length) return elAny.buyers.length ? 'none of its buyers buys its products (product list)' : `no ${ch === 'VAT' ? 'VAT-registered UAE' : ch === 'BL' ? 'overseas' : 'HK'} buyers in the mapping`;
+    if (ch !== 'HK' && !el.suppliers.length) return elAny.suppliers.length ? 'none of its suppliers sells its products (product list)' : 'no VAT-registered UAE suppliers in the mapping';
+    { const shut = lockedWeeks(); if (!saleDays(planRange(q), co).filter((d) => !shut.has(mondayOf(d))).length) return 'no business days left in the quarter outside weeks whose register is approved'; }
+    if (gap < minSale(co)) return `below the minimum invoice (AED ${fmt(minSale(co))}) and no later planned invoice to add it to`;
+    return 'not enough planned invoices left to change';
+  }
   // after BL chains (they even out the amounts of the trades they join) and group sides: bring each company's kinds of
   // invoice back to their projection for the period, topping up what is short and trimming what is over
   function balancePlan(p, cosIds) {
-    const gm = new Map(state.groupCos.map((c) => [ekey(c.name), c])), range = periodRange(p);
-    const sum = (L) => L.reduce((s, x) => s + (+x.net || 0), 0);
+    const gm = new Map(state.groupCos.map((c) => [ekey(c.name), c])), range = periodRange(p), cut = missCut();
+    const sum = (L) => L.reduce((s, x) => s + (+x.net || 0), 0), projFor = aimFor;
     cosIds.forEach((co) => {
       if (!allocOk(co)) return;
-      const L = () => state.invPlan.filter((x) => x.co === co && inRange(x.date, range)), Lc = (ch) => L().filter((x) => x.channel === ch), T = projFor(co, null, p);
+      const L = () => state.invPlan.filter((x) => x.co === co && inRange(x.date, range) && counts(x, cut)), Lc = (ch) => L().filter((x) => x.channel === ch), T = projFor(co, null, p);
       // each kind over its own projection is trimmed; then, if the company is still over in total (its linked or
       // chained invoices cannot be trimmed), its other kinds; a kind that is short is topped up, never past the total
       CHS.forEach((ch) => { const o = sum(Lc(ch)) - projFor(co, ch, p); if (o > 1) takeOff(co, Lc(ch), o, gm); });
@@ -1398,7 +1584,7 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
   // channel, picked at random), shrinking one or dropping whole ones, so the plan still adds up to the projection
   function offsetFuture(inv, delta) {
     let left = delta; if (!(left > 1)) return 0;
-    const cands = state.invPlan.filter((x) => x !== inv && x.co === inv.co && x.channel === inv.channel && x.status === 'suggested' && !x.manual && x.date > inv.date)
+    const cands = state.invPlan.filter((x) => x !== inv && x.co === inv.co && x.channel === inv.channel && x.status === 'suggested' && !x.manual && !x.bill && !regLocked(x) && x.date > inv.date && x.date >= TODAY)
       .map((x) => [Math.random(), x]).sort((a, b) => a[0] - b[0]).map((x) => x[1]);
     const mn = Math.max(minSale(inv.co), 1000); let changed = 0;
     for (const x of cands) {
@@ -1434,10 +1620,11 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
     return n;
   }
   // cap: plan at most this much (a linked invoice's amount going back into the plan)
-  function suggest(coId, ch, p, cap) {
-    const range = periodRange(p), target = projFor(coId, ch, p);
-    const have = state.invPlan.filter((i) => i.co === coId && i.channel === ch && inRange(i.date, range)).reduce((s, i) => s + (+i.net || 0), 0);
-    const gap = Math.min(target - have, cap == null ? Infinity : cap);
+  // beyond: plan cap even past this kind's own projection (the quarter's total is short and the other kinds cannot take it)
+  function suggest(coId, ch, p, cap, beyond) {
+    const range = periodRange(p), target = aimFor(coId, ch, p), cut = missCut();
+    const have = state.invPlan.filter((i) => i.co === coId && i.channel === ch && inRange(i.date, range) && counts(i, cut)).reduce((s, i) => s + (+i.net || 0), 0);
+    const gap = beyond && cap != null ? cap : Math.min(target - have, cap == null ? Infinity : cap);
     if (!state.vatReg.length) return { n: 0, why: 'load the VAT registration list first (VAT registration tab)' };
     if (!allocOk(coId)) return { n: 0, why: vatOf(coName(coId)) === 'NO' ? 'not VAT registered, so not allocated' : 'VAT status not given, so not allocated' };
     if (gap <= 1) return { n: 0, why: target ? 'already covered' : 'no projection' };
@@ -1453,7 +1640,8 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
     const bu = useCount(coId, ch, range, 'buyer'), su = useCount(coId, ch, range, 'supplier');
     const buyers = [...el.buyers].sort((a, b) => (bu.get(ekey(a)) || 0) - (bu.get(ekey(b)) || 0) || Math.random() - 0.5);
     const sups = [...el.suppliers].sort((a, b) => (su.get(ekey(a)) || 0) - (su.get(ekey(b)) || 0) || Math.random() - 0.5);
-    const days = saleDays(planRange(p), coId); if (!days.length) return { n: 0, why: 'no business days left in the period' };
+    // never into a week whose register is approved (it was sent as it is)
+    const shut = lockedWeeks(), days = saleDays(planRange(p), coId).filter((d) => !shut.has(mondayOf(d))); if (!days.length) return { n: 0, why: 'no business days left in the period (or only in weeks whose register is approved)' };
     const dates = Array.from({ length: n }, () => weightedDay(coId, days, periodRange(p))).sort();   // random dates, following the weekly targets
     let left = gap;
     for (let i = 0; i < n; i++) {
@@ -1891,16 +2079,35 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
     const tick = elapsed > 0 && elapsed < 1 ? `<span class="tick" style="left:${(elapsed * 100).toFixed(1)}%" title="Where it should be today"></span>` : '';
     return `<div class="meter"><div class="bar"><div class="fill ${cls}" style="width:${Math.min(100, p * 100).toFixed(1)}%"></div>${tick}</div><span class="p">${pct(p)}</span></div>`;
   }
+  // ---- "On projection" panel (Invoice planning): where every company's quarters stand, what was missed, why any is off
+  function projCard() {
+    const S = state.plannerSettings, ids = new Set(scopeCos().map((c) => c.id)), qs = ui.period === 'Y' ? QS : [ui.period[0] === 'Q' ? ui.period : 'Q' + Math.ceil(+ui.period.slice(1) / 3)];
+    const G = projGaps().filter((g) => ids.has(g.c.id) && qs.includes(g.q)), off = G.filter(offProj), missed = G.reduce((a, g) => a + g.missed, 0), carry = G.filter((g) => Math.abs(g.carry) > 1);
+    const head = `<div class="card proj-card ${off.length ? 'warn' : ''}"><div class="card-head"><div><h2>${off.length ? `${I.alert} ${off.length} compan${off.length > 1 ? 'ies are' : 'y is'} off projection` : `${I.check} On projection`}</h2>
+      <p class="sub">The plan is kept on projection after every change: a real BL, an invoice raised or changed by hand, one deleted, or a planned one never raised. What is missing is planned again; what is over comes off later planned invoices. Confirmed, hand-made and BL invoices, approved registers and past dates are never changed.</p></div>
+      <div class="actions"><label class="ctl"><input type="checkbox" data-autobal="1" ${S.autoBal ? 'checked' : ''}> Automatically</label><button class="btn sm" data-act="keep-proj">Check now</button></div></div>
+      <div class="row small" style="gap:18px;margin-top:6px"><label class="ctl">A planned invoice not confirmed <input type="number" min="0" step="1" data-s="missDays" value="${esc(S.missDays)}" style="width:56px"> business days after its date is missed: its amount is planned again</label>
+      <label class="ctl"><input type="checkbox" data-carry="1" ${S.carry ? 'checked' : ''}> A finished quarter's shortfall or excess carries into the rest of the year</label></div>`;
+    let h = head;
+    if (!G.length) return h + `<div class="small muted" style="margin-top:8px">No quarter planned yet for this period: press "Make the plan".</div></div>`;
+    const sumT = G.reduce((a, g) => a + g.t, 0), sumH = G.reduce((a, g) => a + g.have, 0);
+    h += `<div class="small" style="margin-top:8px">${G.length} company quarter${G.length > 1 ? 's' : ''}: aim AED ${fmt(sumT)}, planned and raised AED ${fmt(sumH)}${missed ? `; <b>${missed}</b> planned invoice${missed > 1 ? 's' : ''} missed (not confirmed in time), planned again` : ''}${carry.length ? `; ${carry.length} carry an amount from a finished quarter` : ''}.</div>`;
+    const mix = G.filter((g) => !offProj(g) && mixOff(g));
+    if (mix.length) h += `<div class="small muted" style="margin-top:4px">${mix.length} on projection in total, with the kinds (VAT, export, HK) apart from their own projections: group-company sides and real invoices decide them there. ${mix.slice(0, 4).map((g) => `${esc(short(g.c.name))} ${g.q}: ${g.per.filter((x) => Math.abs(x.gap) > onTol(g.c.id)).map((x) => `${x.ch} ${x.gap > 0 ? '−' : '+'}${fmtM(Math.abs(x.gap))}`).join(', ')}`).join('; ')}${mix.length > 4 ? ' …' : ''}</div>`;
+    if (off.length) h += `<div class="tw" style="margin-top:10px"><table><thead><tr><th>Company</th><th>Quarter</th><th class="num">Aim</th><th class="num">Planned and raised</th><th class="num">Off by</th><th>Why it cannot be fixed by the plan</th></tr></thead><tbody>
+      ${off.map((g) => `<tr><td>${esc(short(g.c.name))}</td><td>${g.q}</td><td class="num">${fmt(g.t)}${Math.abs(g.carry) > 1 ? `<div class="small muted">incl. ${fmt(g.carry)} carried</div>` : ''}</td><td class="num">${fmt(g.have)}</td><td class="num"><b class="${g.gap > 0 ? 'short' : 'over'}">${g.gap > 0 ? '−' : '+'}${fmt(Math.abs(g.gap))}</b></td><td class="wrap small">${gapWhy(g).map(esc).join('<br>')}</td></tr>`).join('')}</tbody></table></div>`;
+    return h + '</div>';
+  }
   function viewInvoices() {
     if (!state.groupCos.length) return empty('No companies yet', 'Load the mapping workbook first.');
     const range = periodRange(ui.period), cos = scopeCos().map((c) => c.id), all = !ui.invCo;
     const inv = state.invPlan.filter((i) => cos.includes(i.co) && inRange(i.date, range));
     let h = `<div class="seg lg">${[['simple', 'Simple list'], ['weekly', 'Weekly targets'], ['list', 'Detailed'], ['flow', 'Flow diagram'], ['register', 'Weekly register']].map(([k, l]) => `<button data-ui-set="invView=${k}" class="${ui.invView === k ? 'on' : ''}">${l}</button>`).join('')}</div>`;
-    if (ui.invView === 'simple') return h + simpleView();
-    if (ui.invView === 'weekly') return h + weeklyView();
+    if (ui.invView === 'simple') return h + projCard() + simpleView();
+    if (ui.invView === 'weekly') return h + projCard() + weeklyView();
     if (ui.invView === 'flow') return h + flowView();
     if (ui.invView === 'register') return h + registerView();
-    h += totalsCard();
+    h += projCard() + totalsCard();
     h += `<div class="seg lg">${CHS.map((ch) => `<button data-ui-set="ch=${ch}" class="${ui.ch === ch ? 'on' : ''}">${CH[ch]}<span class="cnt">${inv.filter((i) => i.channel === ch).length}</span></button>`).join('')}</div>`;
     const list = inv.filter((i) => i.channel === ui.ch).sort((a, b) => a.date.localeCompare(b.date) || coName(a.co).localeCompare(coName(b.co)));
     const nS = list.filter((i) => i.status === 'suggested').length;
@@ -2008,7 +2215,7 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
         else h += `<div class="tw"><table class="simple"><thead><tr><th>Date</th><th>Type</th><th>Invoice from</th><th></th><th>Invoice to</th><th>Product</th><th class="num">Qty</th><th class="num">Rate</th><th class="num">Amount (AED)</th><th></th></tr></thead><tbody>
           ${L.map((l, k) => `${k === 0 || monday(L[k - 1].d) !== monday(l.d) ? (() => { const W = L.filter((x) => monday(x.d) === monday(l.d)); return `<tr class="grp"><td colspan="10">Week of ${dLabel(monday(l.d))} <span class="muted" style="font-weight:400">· ${W.filter((x) => x.buy).length} purchases, ${W.filter((x) => !x.buy).length} sales</span></td></tr>`; })() : ''}<tr class="${l.i.status === 'suggested' ? 'plan' : ''}" data-iid="${l.i.id}"><td class="small">${dLabel(l.d)}</td><td><span class="badge ${l.buy ? 'b-n' : 'b-acc'}">${l.buy ? 'Purchase' : 'Sale'}</span></td><td><b>${esc(l.from)}</b></td><td class="arrow">→</td><td><b>${esc(l.to)}</b></td>
             <td class="prod">${l.i.productId ? esc(l.i.product) : '<span class="muted">–</span>'}</td><td class="num">${l.i.productId && l.qty != null ? `${fmt(l.qty)} <span class="muted small">${esc(l.i.unit || '')}</span>` : '<span class="muted">–</span>'}</td><td class="num">${l.i.productId && l.rate != null ? fmt(l.rate, 2) : '<span class="muted">–</span>'}</td>
-            <td class="num">${fmt(l.amt)}<span class="kind">${l.buy ? (l.i.costVat ? 'incl. VAT' : buyTaxOf(l.i) === 'Reverse charge' ? 'reverse charge' : 'no VAT') : kindOf(l.i) + (taxOf(l.i) === 'Reverse charge' ? ' · reverse charge' : '')}${blNo.has(l.i.id) ? ' · ' + blNo.get(l.i.id) : ''}${(l.buy ? isGroup(l.from) : isGroup(l.to)) ? ' · group' : ''}</span></td><td class="actions"><button class="btn sm danger ${ui.armed === 'del-' + l.i.id ? 'arm' : ''}" data-act="del-inv" title="Delete this invoice (its purchase and its sale)${l.i.status === 'confirmed' ? '; its amount goes back into the plan' : ''}">${ui.armed === 'del-' + l.i.id ? 'Click again' : 'Delete'}</button></td></tr>`).join('')}
+            <td class="num">${fmt(l.amt)}<span class="kind">${l.buy ? (l.i.costVat ? 'incl. VAT' : buyTaxOf(l.i) === 'Reverse charge' ? 'reverse charge' : 'no VAT') : kindOf(l.i) + (taxOf(l.i) === 'Reverse charge' ? ' · reverse charge' : '')}${isMissed(l.i) ? ' · <b class="miss">missed</b>' : ''}${blNo.has(l.i.id) ? ' · ' + blNo.get(l.i.id) : ''}${(l.buy ? isGroup(l.from) : isGroup(l.to)) ? ' · group' : ''}</span></td><td class="actions"><button class="btn sm danger ${ui.armed === 'del-' + l.i.id ? 'arm' : ''}" data-act="del-inv" title="Delete this invoice (its purchase and its sale)${l.i.status === 'confirmed' ? '; its amount goes back into the plan' : ''}">${ui.armed === 'del-' + l.i.id ? 'Click again' : 'Delete'}</button></td></tr>`).join('')}
           </tbody></table></div>`;
       }
       h += `</div>`;
@@ -2112,6 +2319,7 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
   const regSend = (wk) => addDays(wk, -3), regReview = (wk) => addDays(wk, -8);
   const regDefault = () => { let w = addDays(mondayOf(TODAY), 7); while (regSend(w) < TODAY) w = addDays(w, 7); return w; };
   const regLast = (wk) => Reg.list.filter((r) => r.week === wk).sort((a, b) => b.revision - a.revision)[0] || null;
+  const lockedWeeks = () => new Set(state.invPlan.map((i) => i.regWk).filter(Boolean));   // approved weeks, also while being amended
   const regLocked = (i) => !!(i && i.regWk && !(ui.amend || {})[i.regWk]);
   async function regLoad(force) {
     if (Reg.loading || (Reg.loaded && !force)) return;
@@ -2792,6 +3000,13 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
     const r = assignBill(b, x), tr = billTrades(b.id); save(); render();
     toast(`BL ${b.no} is on the plan: ${tr.map((y) => short(coName(y.co))).join(' → ')}. ` + (r.n ? `${r.n} trade${r.n > 1 ? 's' : ''} now follow${r.n > 1 ? '' : 's'} it (goods, quantity, dates from ${dLabel(b.date)}).` : '') + (r.kept ? ` ${r.kept} confirmed trade${r.kept > 1 ? 's were' : ' was'} not changed; see the flags.` : '') + (r.units ? ` Its unit (${normUnit(b.unit)}) is not the invoices' (${tr[0].unit}): quantities not changed.` : ''));
   }
+  // the clear buttons hold the kinds they cleared (not planned again automatically) until "Make the plan"
+  const periodQs = () => (ui.period === 'Y' ? QS : [ui.period[0] === 'Q' ? ui.period : 'Q' + Math.ceil(+ui.period.slice(1) / 3)]);
+  function holdPlan(cos, chs, on) {
+    const S = state.plannerSettings, qs = periodQs();
+    S.autoHold = S.autoHold || {};
+    cos.forEach((co) => qs.forEach((q) => chs.forEach((ch) => { if (on) S.autoHold[holdKey(co, q, ch)] = true; else delete S.autoHold[holdKey(co, q, ch)]; })));
+  }
   // ================================================================ events
   document.addEventListener('click', async (e) => {
     const t = e.target.closest('[data-tab],[data-act],[data-ui-set],[data-theme-set]'); if (!t) return;
@@ -2819,7 +3034,8 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
       reroll() { if (!arm('reroll')) return; ensureSplits(true); save(); render(); toast(`New random % for ${state.groupCos.length} companies: VAT ${VAT_RANGE[0]}–${VAT_RANGE[1]}%, HK to HK ${HK_RANGE[0]}–${HK_RANGE[1]}%. Press "Make the plan" to re-plan the invoices.`); },
       'import-map': importMapping, 'import-proj': importProjection, 'import-audit': importAudit,
       'suggest-all'() {
-        let n = 0; const why = [];
+        let n = 0; const why = []; holdPlan(scopeCos().map((c) => c.id), CHS, false); cqCache = null;
+        { const S = state.plannerSettings; S.planned = S.planned || {}; scopeCos().forEach((c) => periodQs().forEach((q) => (S.planned[c.id + '|' + q] = true))); }
         scopeCos().forEach((c) => CHS.forEach((ch) => { const r = suggest(c.id, ch, ui.period); n += r.n; if (!r.n && r.why && !/covered|projection/.test(r.why)) why.push(`${short(c.name)}: ${r.why}`); }));
         // group sides first, so room is made for them before trades are tied into BL chains
         const ids = new Set(scopeCos().map((c) => c.id)), lk0 = syncLinks(), chains = buildChains(ui.period, ids), lk1 = syncLinks();
@@ -2830,7 +3046,7 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
         toast(n ? `${n} invoices planned${chains ? `, ${chains} BL chains made` : ''}${lt}.` + (why.length ? ` Not planned: ${[...new Set(why)].slice(0, 2).join('; ')}${why.length > 2 ? '…' : ''}` : '') : 'Nothing to plan: targets are covered or missing (see the Projection tab).');
       },
       'confirm-simple'() { const range = periodRange(ui.period), cos = new Set(scopeCos().map((c) => c.id)); const l = state.invPlan.filter((i) => i.status === 'suggested' && cos.has(i.co) && inRange(i.date, range)); if (!arm('confirm-simple')) return; l.forEach((i) => (i.status = 'confirmed')); save(); render(); toast(`${l.length} invoices confirmed.`); },
-      'clear-simple'() { if (!arm('clear-simple')) return; const range = periodRange(ui.period), cos = new Set(scopeCos().map((c) => c.id)); state.invPlan = state.invPlan.filter((i) => !(i.status === 'suggested' && !i.bill && cos.has(i.co) && inRange(i.date, range))); save(); render(); },
+      'clear-simple'() { if (!arm('clear-simple')) return; const range = periodRange(ui.period), cos = new Set(scopeCos().map((c) => c.id)); holdPlan([...cos], CHS, true); state.invPlan = state.invPlan.filter((i) => !(i.status === 'suggested' && !i.bill && cos.has(i.co) && inRange(i.date, range))); save(); render(); },
       'export-simple'() { exportInvoiceBook(); },
       'export-week'() { exportInvoiceBook(ui.regWk || addDays(mondayOf(TODAY), 7)); },
       'reg-export'() { regExport(ui.regWk || regDefault(), +t.dataset.rev || 0); },
@@ -2882,7 +3098,7 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
       reshuffle() { reshuffle(inv, ui.period); save(); render(); },
       'reshuffle-all'() { visibleSugg().filter((i) => !i.bill).forEach((i) => reshuffle(i, ui.period)); save(); render(); toast('Suggestions reshuffled.'); },
       'confirm-all'() { const l = visibleSugg(); if (!arm('confirm-all')) return; l.forEach((i) => (i.status = 'confirmed')); save(); render(); toast(`${l.length} invoices confirmed.`); },
-      'clear-sugg'() { if (!arm('clear-sugg')) return; const ids = new Set(visibleSugg().filter((i) => !i.bill).map((i) => i.id)); state.invPlan = state.invPlan.filter((i) => !ids.has(i.id)); save(); render(); },
+      'clear-sugg'() { if (!arm('clear-sugg')) return; holdPlan(scopeCos().map((c) => c.id), [ui.ch], true); const ids = new Set(visibleSugg().filter((i) => !i.bill).map((i) => i.id)); state.invPlan = state.invPlan.filter((i) => !ids.has(i.id)); save(); render(); },
       confirm() { inv.status = 'confirmed'; save(); render(); },
       unconfirm() { if (state.bankSettled.some((s) => s.invId === inv.id)) { toast('This invoice has bank settlements; remove them first (Reconciliation tab).'); return; } inv.status = 'suggested'; save(); render(); },
       'del-inv'() {
@@ -2914,6 +3130,11 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
         state.invPlan.push(priceInvoice(i)); schedule(i); save(); render();
       },
       'export-inv'() { exportInvoiceBook(); },
+      'keep-proj'() {
+        balMemo.clear(); const r = keepOnProjection(true); if (r.changed) syncLinks();   // save() then goes on until it is stable
+        save(); render(); const off = projGaps().filter(offProj).length;
+        toast((r.changed ? `Plan brought back to projection: ${[r.added ? `AED ${fmt(r.added)} planned` : '', r.trimmed ? `AED ${fmt(r.trimmed)} taken off later planned invoices` : ''].filter(Boolean).join(', ')}.` : 'Nothing to change.') + (off ? ` ${off} company quarter${off > 1 ? 's' : ''} still off: see why in the panel.` : ' Every company is on projection.'));
+      },
       'bill-save'() {
         const g = (k) => { const e = document.getElementById('bf-' + k); return e ? e.value.trim() : ''; };
         const d = {}; BLF.forEach(([k]) => (d[k] = g(k))); d.qty = num(d.qty); d.no = d.no.toUpperCase();
@@ -2996,6 +3217,8 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
       state.invPlan.forEach((i) => { if (i.status === 'suggested' && !i.manual && !i.chain && !regLocked(i) && pk(i.product) === k) priceInvoice(i); });
       save(); render(); toast(`${p.name}: ${taxLabel(state.prodBook.tax[k])} for every company; planned invoices of it are repriced.`); return;
     }
+    if (d.autobal) { state.plannerSettings.autoBal = t.checked; balMemo.clear(); save(); render(); toast(t.checked ? 'The plan is kept on projection automatically again.' : 'Automatic adjustment off: use "Check now" to bring the plan back to projection.'); return; }
+    if (d.carry) { state.plannerSettings.carry = t.checked; balMemo.clear(); save(); render(); return; }
     if (d.sx) { state.plannerSettings[d.sx] = t.value; save(); render(); toast('Press "Make the plan" to re-plan the chains.'); return; }
     if (d.s) { let v = num(t.value); if (v == null) return; if (d.pct) v = v / 100; state.plannerSettings[d.s] = d.s === 'year' || d.s === 'blShare' || d.s === 'blDays' || d.s === 'chainGap' ? Math.max(d.s === 'blDays' ? 0 : 1, Math.round(v)) : v; if (d.s === 'leadDays' || d.s === 'cashGap') { state.invPlan.filter((i) => i.status === 'suggested').forEach(schedule); state.groupCos.forEach((c) => respace(c.id)); } save(); render(); return; }
     if (d.grp) { const nm = tr.dataset.vk; if (t.value) makeGroup(nm); else unmakeGroup(nm); return; }
