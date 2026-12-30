@@ -2,6 +2,23 @@
 
 The version on screen (sidebar, under the app name) is the one in `app/version.js`. Every release is tagged `vX.Y.Z` in git.
 
+## v2.30.0 – 30 Dec 2026
+- Bills of lading page: real BLs are typed in as they come (BL number, date shipped on board, vessel, voyage, ports,
+  shipper, consignee, goods, quantity, containers). The app suggests the planned BL each one is (close in date, same
+  goods and quantity, shipper or consignee among the trades) and it is put on it with one click, or on any other
+  planned BL from a list.
+- The trades on a real BL follow it: its goods, its quantity (tonnes and kilos convert), the first company's purchase on
+  the BL's date and each sale after it as in a chain. Confirmed invoices are never changed, only flagged where they
+  differ from the BL. The BL's number replaces the planned one (BL-007) in the invoice list, the flow diagram and the
+  Excel book.
+- A BL that matches nothing planned gets trades of its own: pick the companies it goes through and the app makes the
+  export trade or chain, buying from the BL's shipper and selling to its consignee when they are in the mapping; the
+  amount comes off the companies' later planned invoices.
+- Trades on a real BL are kept by "Make the plan", the clear buttons and the shuffle. Taking a BL off puts planned
+  trades back in the plan and removes the trades made for it.
+- The page also lists the planned BLs that have no real BL yet, with the ones due within a week or overdue marked, and
+  the tab shows how many are due within a week.
+
 ## v2.29.0 – 29 Dec 2026
 - Product list: "Load products" (Buyer–supplier mapping) takes the product list workbook of all companies: the products
   each group company deals in, the products each buyer and supplier deals in, and each product's UAE VAT rule (zero

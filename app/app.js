@@ -19,6 +19,8 @@
     vatReg: [], bankAccts: [],
     // product list workbook: VAT treatment of each product (tax) and the products each company deals in (deals)
     prodBook: { tax: {}, deals: {}, file: '', at: '' },
+    // real bills of lading as they come in, each put on a BL the plan asked for (its trades carry bill: the BL's id)
+    bills: [],
   });
   let state = emptyState();
   // raising this number empties all planner data once ("start over"); 3 = fresh start of 23-Dec-2026
@@ -189,6 +191,7 @@
     alert: SV('<path d="M12 3l10 18H2z"/><path d="M12 10v5M12 18v.01"/>', 1.9),
     info: SV('<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.01"/>', 1.9),
     xc: SV('<circle cx="12" cy="12" r="9"/><path d="M9 9l6 6M15 9l-6 6"/>', 1.9),
+    ship: SV('<path d="M3 16l1.8 4h14.4l1.8-4z"/><path d="M5.5 16v-5h13v5M8.5 11V7h7v4M12 3.5V7"/>'),
     logo: SV('<path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5M10 14l2 2 4-4"/>', 2),
   };
   const CH = { VAT: 'VAT invoices', BL: 'BL invoices (export)', HK: 'HK to HK' };
@@ -877,16 +880,20 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
       .sort((x, y) => (x.chain && x.chain === y.chain ? (x.chainPos || 0) - (y.chainPos || 0) : pd(x) < pd(y) ? -1 : pd(x) > pd(y) ? 1 : String(x.id) < String(y.id) ? -1 : 1));
     const bls = [], byChain = new Map();
     L.forEach((i) => {
-      const b = i.chain && byChain.get(i.chain);
+      // trades on a real BL are one BL whatever chain they are in
+      const bill = i.bill ? billById(i.bill) : null, key = bill ? 'b:' + bill.id : i.chain ? 'c:' + i.chain : '';
+      const b = key && byChain.get(key);
       if (b) { b.trades.push(i); b.cos.add(i.co); return; }
-      const nb = { ch: 'BL', date: pd(i), trades: [i], cos: new Set([i.co]), cost: +i.costNet || 0, chain: i.chain || '' };
-      bls.push(nb); if (i.chain) byChain.set(i.chain, nb);
+      const nb = { ch: 'BL', date: pd(i), trades: [i], cos: new Set([i.co]), cost: +i.costNet || 0, chain: i.chain || '', bill };
+      bls.push(nb); if (key) byChain.set(key, nb);
     });
     bls.sort((x, y) => (x.date < y.date ? -1 : x.date > y.date ? 1 : 0));
-    bls.forEach((b, k) => {
+    let k = 0;
+    bls.forEach((b) => {
       b.trades.sort((x, y) => (x.chainPos || 0) - (y.chainPos || 0));
       const f = b.trades[0]; b.date = pd(f); b.cost = +f.costNet || 0;
-      b.no = 'BL-' + String(k + 1).padStart(3, '0'); b.co = f.co; b.conf = b.trades.every((t) => t.status === 'confirmed' || t.manual);
+      // a planned BL keeps a number of the plan's own (BL-001 ...); a real one is called by its own number
+      b.no = b.bill ? b.bill.no : 'BL-' + String(++k).padStart(3, '0'); b.co = f.co; b.conf = b.trades.every((t) => t.status === 'confirmed' || t.manual);
     });
     return bls;
   }
@@ -1004,6 +1011,143 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
       conf: bls.filter((b) => b.conf).length,
       solo: bls.reduce((a, b) => a + b.trades.reduce((x, t) => x + (+t.costNet || 0), 0), 0) };
     return { rows, T, bls };
+  }
+  // ---- real bills of lading. Each BL is typed in as it comes (number, date shipped on board, vessel, ports, shipper,
+  // consignee, goods, quantity) and put on one of the BLs the plan asked for. Its trades then follow it: the BL's goods
+  // and quantity, the first company's purchase on the BL's date and each sale after it as in a chain. Its number
+  // replaces the planned one (BL-007) on every screen and in the Excel book. A BL that matches nothing planned gets
+  // trades of its own. Trades on a real BL count as real: "Make the plan", the clear buttons and the shuffle leave them
+  // alone, and invoices already confirmed are never changed by a BL, only flagged where they differ from it.
+  const BL_UNITS = ['MT', 'KG', 'PCS', 'CTN', 'PKG', 'BAG', 'CBM', 'UNIT'];
+  const billById = (id) => (state.bills || []).find((b) => b.id === id) || null;
+  const billTrades = (id) => state.invPlan.filter((i) => i.bill === id).sort((a, b) => (a.chainPos || 0) - (b.chainPos || 0) || (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+  // a name typed off the BL (often with its address) is the same party as one in the tracker
+  const sameParty = (a, b) => { const x = nkey(a), y = nkey(b); return !!x && !!y && (x === y || (Math.min(x.length, y.length) >= 6 && (x.includes(y) || y.includes(x)))); };
+  // the BL's quantity in the trade's unit (tonnes and kilos convert); null when the units cannot be compared
+  function billQty(b, unit) {
+    const q = +b.qty; if (!(q > 0)) return null;
+    const u = normUnit(b.unit), v = normUnit(unit);
+    if (!v || !u || u === v) return q;
+    if (u === 'KG' && v === 'MT') return r2(q / 1000);
+    if (u === 'MT' && v === 'KG') return q * 1000;
+    return null;
+  }
+  // the product the BL's goods are: one the trades' companies deal in whose name is in the goods description (the
+  // longest such name), else any product of that name
+  function billProduct(b, cos) {
+    const W = new Set(pwords(b.goods)), k = pk(b.goods); if (!W.size) return null;
+    const inG = (p) => { const V = pwords(p.name); return V.length && V.every((t) => W.has(t)); };
+    const best = (L) => L.filter(inG).sort((x, y) => pwords(y.name).length - pwords(x.name).length || (y.listed ? 1 : 0) - (x.listed ? 1 : 0))[0] || null;
+    const own = state.productList.filter((p) => cos.includes(p.co));
+    return own.find((p) => pk(p.name) === k) || best(own) || state.productList.find((p) => pk(p.name) === k) || null;
+  }
+  const sameGoods = (b, t) => { const P = billProduct(b, [t.co]); return P ? pk(P.name) === pk(t.product) : pk(b.goods) === pk(t.product); };
+  // the planned BLs a real one may be: close in date, same goods, same quantity, its shipper or consignee in the trades
+  function billMatches(b) {
+    return blPools(periodRange('Y')).filter((p) => !p.bill).map((p) => {
+      const f = p.trades[0], z = p.trades[p.trades.length - 1], why = []; let s = 0;
+      const dd = Math.abs(daysBetween(b.date, p.date)); if (dd > 60) return null;
+      s += Math.max(0, 30 - dd); why.push(dd ? `${dd} day${dd > 1 ? 's' : ''} ${b.date < p.date ? 'before' : 'after'} it was needed` : 'on the day it was needed');
+      if (f.product && sameGoods(b, f)) { s += 40; why.push('same goods'); }
+      else if (f.product && pwords(f.product).some((t) => t.length >= 4 && pwords(b.goods).includes(t))) { s += 12; why.push('similar goods'); }
+      const q = billQty(b, f.unit);
+      if (q != null && +f.qty > 0) { const r = Math.abs(q - f.qty) / f.qty; s += Math.max(0, 25 * (1 - r * 4)); why.push(r < 0.005 ? 'same quantity' : `quantity ${fmt(q)} vs ${fmt(f.qty)} ${f.unit || ''}`.trim()); }
+      const names = [...p.trades.map((t) => coName(t.co)), f.supplier, z.buyer].filter(Boolean);
+      [['shipper', b.shipper], ['consignee', b.consignee]].forEach(([l, v]) => { const n = v && names.find((x) => sameParty(x, v)); if (n) { s += 15; why.push(`${l} is ${short(n)}`); } });
+      return { p, s, why };
+    }).filter((m) => m && m.s > 12).sort((a, b) => b.s - a.s);
+  }
+  // the trades of a real BL take its goods, quantity and dates (only those not confirmed, nor in an approved register).
+  // rate0: a price per unit to use (like the product's rate) when the goods have none
+  function followBill(b, rate0) {
+    const g = billTrades(b.id); if (!g.length) return { n: 0, kept: 0, units: false };
+    const S = state.plannerSettings, gap = Math.max(1, Math.round(+S.chainGap || 2)), n = g.length, A = g[0];
+    const free = (t) => t.status === 'suggested' && !regLocked(t), before = g.map((t) => +t.net || 0);
+    const P = billProduct(b, g.map((t) => t.co)), newGoods = !!(P && P.id !== A.productId && pk(P.name) !== pk(A.product) && g.every(free));
+    if (newGoods) g.forEach((t) => Object.assign(t, { productId: P.id, product: P.name, unit: P.unit || '' }));
+    const prod = state.productList.find((x) => x.id === A.productId);
+    let qty = billQty(b, A.unit);
+    if (qty != null && !A.unit && b.unit) g.forEach((t) => { if (free(t)) t.unit = normUnit(b.unit); });
+    // a new product (or a trade with no price) is priced the way chains are: per unit, rising along the chain
+    const pr = +rate0 > 0 ? +rate0 : prod && +prod.rate > 0 ? +prod.rate : null;
+    const first = Math.max(0, +S.chainUnit || 0), step = Math.max(0, +S.chainStep || 0), ladder = !!(n > 1 && pr && (first > 0 || step > 0));
+    const buyA = ladder ? (prod && +prod.buyRate > 0 && !(+rate0 > 0) ? +prod.buyRate : pr) : null;
+    const f = []; g.forEach((x, k) => f.push(k ? f[k - 1] / Math.max(0.01, 1 - marginOf(x.co)) : 1));
+    const up = (k) => first * (k + 1) + (step * k * (k + 1)) / 2, rateK = (k) => (ladder ? buyA + up(k) : pr * f[k]);
+    const reprice = newGoods || +rate0 > 0;
+    // dates: the BL's date is the first company's purchase; its sale lead days later, each next sale the chain's gap after
+    const pd = rollBiz(b.date), d0 = bizAdd(pd, leadOf(A.co)), dates = g.map((_, k) => bizAdd(d0, gap * k));
+    g.forEach((t, k) => {
+      if (!free(t)) return;
+      const oq = +t.qty > 0 ? +t.qty : null, oc = +t.costNet || 0;
+      if (pr && (reprice || !(+t.rate > 0))) { t.rate = r2(rateK(k)); if (n > 1) t.ladder = ladder; }
+      else if (newGoods) t.rate = null;   // other goods with no price: the amount stays, the rate is what it comes to per unit
+      if (qty) { if (+t.rate > 0) { t.qty = qty; t.net = r2(qty * t.rate); } else if (+t.net > 0) { t.qty = qty; t.rate = r2(t.net / qty); } }
+      t.date = dates[k]; t.purchaseDate = k ? dates[k - 1] : pd; t.pdManual = true; t.payManual = false; t.manual = true;
+      if (n === 1) priceInvoice(t);
+      else {
+        t.vat = 0; t.gross = t.net;
+        if (k === 0) {
+          t.costNet = reprice || !oq || !oc ? (ladder && qty ? r2(qty * buyA) : r2(t.net * (1 - marginOf(t.co)))) : qty ? r2((oc / oq) * qty) : oc;
+          const srow = t.supplier ? mapRow(t.co, 'S', t.supplier) : null;
+          t.costVat = srow && srow.region === 'UAE' && !zrParty(t.supplier) && !zrGoods(t) && !rcGoods(t) ? r2(t.costNet * S.vatRate) : 0;
+        } else { t.costNet = +g[k - 1].net || 0; t.costVat = 0; }
+        t.costGross = r2(t.costNet + t.costVat);
+      }
+      schedule(t);
+    });
+    g.forEach((t, k) => { if (k && free(t)) { t.payBy = g[k - 1].collectBy; t.payManual = true; } });
+    // more than was planned: the difference comes off the company's later planned invoices, as for a change by hand
+    g.forEach((t, k) => { const d = (+t.net || 0) - before[k]; if (free(t) && d > 1) offsetFuture(t, d); else respace(t.co); });
+    return { n: g.filter(free).length, kept: g.length - g.filter(free).length, units: qty == null && +b.qty > 0 };
+  }
+  // where the trades on a real BL differ from it (confirmed ones keep their own figures)
+  function billDiffs(b) {
+    const g = billTrades(b.id), out = []; if (!g.length) return out;
+    const A = g[0], q = billQty(b, A.unit);
+    if (+b.qty > 0 && q == null) out.push(`the BL is in ${normUnit(b.unit)}, the invoices in ${A.unit}: quantity not compared`);
+    g.forEach((t) => {
+      const who = short(coName(t.co)) + (t.invNo ? ' ' + t.invNo : '');
+      if (t.product && !sameGoods(b, t)) out.push(`${who}: goods are ${t.product}, the BL says ${b.goods}`);
+      if (q != null && +t.qty > 0 && Math.abs(+t.qty - q) > Math.max(0.001, q * 0.005)) out.push(`${who}: quantity ${fmt(t.qty)}, the BL says ${fmt(q)} ${A.unit || ''}`.trim());
+    });
+    if (A.purchaseDate && A.purchaseDate !== rollBiz(b.date)) out.push(`${short(coName(A.co))} bought on ${dLabel(A.purchaseDate)}, the BL is dated ${dLabel(b.date)}`);
+    return out;
+  }
+  // put a real BL on a planned one (the trade's whole chain): returns what followBill did
+  function assignBill(b, t) {
+    const g = t.chain ? state.invPlan.filter((x) => x.chain === t.chain && !x.bill) : [t];
+    g.forEach((x) => { x.bill = b.id; });
+    return followBill(b);
+  }
+  // take a real BL off its trades: trades planned by the app stay, as planned ones again; trades made from the BL go
+  function unassignBill(b) {
+    let gone = 0;
+    state.invPlan = state.invPlan.filter((i) => { if (i.bill !== b.id) return true; if (i.billMade && i.status === 'suggested') { gone++; return false; } delete i.bill; if (!i.billMade) i.manual = false; return true; });
+    state.groupCos.forEach((c) => respace(c.id));
+    return gone;
+  }
+  // a real BL nothing was planned for: trades of its own for the companies given, in that order (one company: one export
+  // trade; more: a chain). The first buys from the BL's shipper when it is one of its suppliers, the last sells to the
+  // consignee when it is one of its buyers; otherwise parties from the mapping that deal in the goods.
+  function tradesFromBill(b, cos, rate0) {
+    const n = cos.length, P = billProduct(b, cos), names = cos.map(coName);
+    const g = cos.map((co) => ({ id: uid(), co, channel: 'BL', status: 'suggested', invNo: '', note: '', manual: true, billMade: true, bill: b.id,
+      productId: P ? P.id : '', product: P ? P.name : b.goods, unit: P ? P.unit || '' : normUnit(b.unit), qty: null, rate: null, net: 0 }));
+    const onMap = (co, role, v) => { const m = v && state.partyMap.find((x) => x.co === co && x.role === role && x.party && sameParty(x.party, v)); return m ? m.party : ''; };
+    const A = g[0], Z = g[n - 1];
+    A.supplier = onMap(A.co, 'S', b.shipper) || outsideParty(A.co, 'BL', 'suppliers', names, P) || '';
+    Z.buyer = onMap(Z.co, 'B', b.consignee) || outsideParty(Z.co, 'BL', 'buyers', names, P) || '';
+    const id = n > 1 ? uid() : null;
+    g.forEach((t, k) => {
+      if (k < n - 1) t.buyer = names[k + 1];
+      if (k) t.supplier = names[k - 1];
+      t.creditDays = creditFor(t.co, 'B', t.buyer);
+      t.purchaseCredit = k ? g[k - 1].creditDays : creditFor(t.co, 'S', t.supplier);
+      if (id) Object.assign(t, { chain: id, chainPos: k + 1, chainLen: n });
+    });
+    state.invPlan.push(...g);
+    return followBill(b, rate0);
   }
   // ---- group trades: both sides are planned. When a planned invoice buys from another group company (A buys from G),
   // G's sale to A is planned too, with G's own purchase from an outside supplier. When it sells to one (A sells to G),
@@ -1195,7 +1339,7 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
   function replanCompany(coId) {
     const qs = new Set(state.invPlan.filter((i) => i.co === coId && i.status === 'suggested').map((i) => 'Q' + Math.ceil(+i.date.slice(5, 7) / 3)));
     if (!qs.size) return 0;
-    state.invPlan = state.invPlan.filter((i) => !(i.co === coId && i.status === 'suggested'));
+    state.invPlan = state.invPlan.filter((i) => !(i.co === coId && i.status === 'suggested' && !i.bill));
     let n = 0; qs.forEach((q) => CHS.forEach((ch) => (n += suggest(coId, ch, q).n)));
     return n;
   }
@@ -1262,7 +1406,7 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
 
   // ================================================================ UI state
   const ui = { week: '', openCo: '', vatFilter: 'all', bankFilter: 'group', invView: 'simple', ageSide: 'R', ageView: 'party', asOf: TODAY, tab: 'mapping', co: null, mapView: 'company', unlocked: {}, showFlags: false, projCo: null, period: 'Q1', ch: 'VAT', invCo: '', recFilter: 'open', bank: null, armed: null, showSettled: false };
-  const TABS = [['mapping', 'Buyer–supplier mapping', 'map'], ['projection', 'Projection', 'chart'], ['invoices', 'Invoice planning', 'doc'], ['recon', 'Reconciliation & credit', 'bank'], ['ageing', 'Ageing', 'clock'], ['vat', 'VAT registration', 'shield'], ['banks', 'Bank accounts', 'card']];
+  const TABS = [['mapping', 'Buyer–supplier mapping', 'map'], ['projection', 'Projection', 'chart'], ['invoices', 'Invoice planning', 'doc'], ['bills', 'Bills of lading', 'ship'], ['recon', 'Reconciliation & credit', 'bank'], ['ageing', 'Ageing', 'clock'], ['vat', 'VAT registration', 'shield'], ['banks', 'Bank accounts', 'card']];
   const arm = (key) => { if (ui.armed === key) { ui.armed = null; return true; } ui.armed = key; render(); toast('Click again to confirm.'); setTimeout(() => { if (ui.armed === key) { ui.armed = null; render(); } }, 4000); return false; };
 
   function render() {
@@ -1271,7 +1415,8 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
     const f = flags(), errs = f.list.filter((x) => x.lvl === 'err').length + f.list.filter((x) => x.lvl === 'warn').length;
     const rem = reminders().filter((r) => r.balance > 0.5 && r.days <= 7).length;
     const nBank = bankRows().filter((r) => r.group && r.st !== 'ok' && r.st !== 'none').length;
-    const badge = { banks: nBank ? `<span class="cnt">${nBank}</span>` : '', vat: state.vatReg.length ? '' : '<span class="cnt bad">!</span>', mapping: errs ? `<span class="cnt bad">${errs}</span>` : '', recon: rem ? `<span class="cnt bad">${rem}</span>` : '', invoices: (() => { const n = state.invPlan.filter((i) => i.status === 'suggested').length; return n ? `<span class="cnt">${n}</span>` : ''; })() };
+    const blDue = blPools(periodRange('Y')).filter((b) => !b.bill && b.date <= addDays(TODAY, 7) && b.trades.some((t) => t.status === 'suggested')).length;
+    const badge = { bills: blDue ? `<span class="cnt bad">${blDue}</span>` : '', banks: nBank ? `<span class="cnt">${nBank}</span>` : '', vat: state.vatReg.length ? '' : '<span class="cnt bad">!</span>', mapping: errs ? `<span class="cnt bad">${errs}</span>` : '', recon: rem ? `<span class="cnt bad">${rem}</span>` : '', invoices: (() => { const n = state.invPlan.filter((i) => i.status === 'suggested').length; return n ? `<span class="cnt">${n}</span>` : ''; })() };
     $('#nav').innerHTML = TABS.map(([k, l, ic]) => `<button data-tab="${k}" class="${ui.tab === k ? 'on' : ''}">${I[ic]}<span class="l">${l}</span>${badge[k] || ''}</button>`).join('');
     const nConf = state.invPlan.filter((i) => i.status === 'confirmed').length;
     const av = document.getElementById('appver'); if (av) av.textContent = `UAE · ${state.plannerSettings.year} · v${VERSION}`;
@@ -1283,6 +1428,7 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
     if (ui.tab === 'mapping') { $('#top').innerHTML = topBar('Buyer–supplier mapping'); v.innerHTML = viewMapping(); }
     else if (ui.tab === 'projection') { $('#top').innerHTML = topBar('Projection'); v.innerHTML = viewProjection(); }
     else if (ui.tab === 'invoices') { $('#top').innerHTML = topBar('Invoice planning', true); v.innerHTML = viewInvoices(); }
+    else if (ui.tab === 'bills') { $('#top').innerHTML = topBar('Bills of lading', true); v.innerHTML = viewBills(); }
     else if (ui.tab === 'recon') { $('#top').innerHTML = topBar('Reconciliation & credit', true); v.innerHTML = viewRecon(); }
     else if (ui.tab === 'ageing') { $('#top').innerHTML = topBar('Ageing', 'asof'); v.innerHTML = viewAgeing(); }
     else if (ui.tab === 'vat') { $('#top').innerHTML = topBar('VAT registration'); v.innerHTML = viewVat(); }
@@ -2117,6 +2263,56 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
     return out;
   }
   const YN = (v) => (v === 'YES' ? 'Yes' : v === 'NO' ? 'No' : 'Not given');
+  // ---- Bills of lading page: real BLs typed in, put on the BLs the plan asked for
+  const BLF = [['no', 'BL number', 1], ['date', 'Shipped on board', 1, 'date'], ['vessel', 'Vessel'], ['voyage', 'Voyage'], ['pol', 'Port of loading'], ['pod', 'Port of discharge'],
+    ['shipper', 'Shipper', 0, '', 'wide'], ['consignee', 'Consignee', 0, '', 'wide'], ['goods', 'Goods', 1, '', 'wide'], ['qty', 'Quantity', 1, 'number'], ['unit', 'Unit'], ['containers', 'Containers'], ['note', 'Note', 0, '', 'wide']];
+  const blFlow = (tr) => { const z = tr[tr.length - 1]; return [tr[0].supplier || 'no supplier', ...tr.map((t) => coName(t.co)), z.buyer || 'no buyer'].map((x) => esc(short(x))).join(' <span class="muted">→</span> '); };
+  const tStatus = (tr) => (tr.every((t) => t.status === 'confirmed') ? '<span class="badge b-good">Invoiced</span>' : tr.some((t) => t.status === 'confirmed') ? '<span class="badge b-warn">Partly invoiced</span>' : '<span class="badge b-acc">Planned</span>');
+  function viewBills() {
+    const S = state.plannerSettings, E = ui.billEdit ? billById(ui.billEdit) : null, val = (k) => esc(E && E[k] != null ? E[k] : k === 'unit' ? 'MT' : '');
+    const names = [...new Set(state.productList.map((p) => p.name))].sort();
+    let h = `<div class="card"><div class="card-head"><div><h2>${E ? 'Edit bill of lading ' + esc(E.no) : 'Add a bill of lading'}</h2><p class="sub">Type the BL's details as they are on the document. Put it on the BL the plan asked for (the app suggests which), and the invoices on it follow the BL: its goods, its quantity, and its date as the first company's purchase. Its number then shows on every screen and in the Excel book in place of the planned one. Invoices already confirmed are not changed, only flagged where they differ.</p></div></div>
+      <div class="bform">${BLF.map(([k, l, req, type, cls]) => `<label class="field ${cls || ''}">${l}${req ? ' *' : ''}${k === 'unit' ? `<select id="bf-unit">${BL_UNITS.map((u) => `<option ${val('unit') === u ? 'selected' : ''}>${u}</option>`).join('')}</select>` : `<input id="bf-${k}" ${type ? `type="${type}"` : ''} ${type === 'number' ? 'step="any" min="0"' : ''} ${k === 'goods' ? 'list="bf-prods"' : ''} value="${val(k)}" autocomplete="off">`}</label>`).join('')}</div>
+      <datalist id="bf-prods">${names.map((n) => `<option value="${esc(n)}">`).join('')}</datalist>
+      <div class="row" style="margin-top:12px"><button class="btn pri" data-act="bill-save">${I.check}${E ? 'Save changes' : 'Add BL'}</button>${E ? '<button class="btn" data-act="bill-cancel">Cancel</button>' : ''}</div></div>`;
+    // the real BLs
+    const bills = [...state.bills].sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
+    h += `<div class="card"><div class="card-head"><div><h2>Real bills of lading</h2><p class="sub">${bills.length ? `${bills.length} BL${bills.length > 1 ? 's' : ''}, ${bills.filter((b) => billTrades(b.id).length).length} on the plan.` : 'None yet.'} A BL that matches nothing planned can have trades of its own: pick the companies it goes through.</p></div></div>`;
+    if (bills.length) h += `<div class="tw"><table class="bills"><thead><tr><th>BL</th><th>Shipped</th><th>Vessel and route</th><th>Shipper → consignee</th><th>Goods</th><th class="num">Quantity</th><th>On the plan</th><th></th></tr></thead><tbody>
+      ${bills.map((b) => {
+        const tr = billTrades(b.id), diffs = billDiffs(b), arm2 = ui.armed === 'bill-del-' + b.id;
+        let on, sub = '';
+        if (tr.length) on = `<div>${blFlow(tr)}</div><div class="small muted">${tr.length} trade${tr.length > 1 ? 's' : ''}, AED ${fmt(tr.reduce((a, t) => a + (+t.net || 0), 0))} in sales ${tStatus(tr)}</div>${diffs.map((d) => `<span class="flag warn">${esc(d)}</span>`).join('')}`;
+        else {
+          const M = billMatches(b), top = M.slice(0, 3), rest = M.slice(3, 40);
+          on = `<span class="badge b-warn">Not on the plan</span>`;
+          sub = (top.length ? `<div class="bmatch">${top.map((m) => `<div class="bm"><button class="btn sm" data-act="bill-assign" data-bill="${b.id}" data-t="${m.p.trades[0].id}">Put on ${esc(m.p.no)}</button><span>${blFlow(m.p.trades)}<br><span class="small muted">${esc(m.p.trades[0].product || 'no product')}${+m.p.trades[0].qty ? `, ${fmt(m.p.trades[0].qty)} ${esc(m.p.trades[0].unit || '')}` : ''}; needed ${dLabel(m.p.date)}: ${esc(m.why.join(', '))}</span></span></div>`).join('')}</div>`
+            : '<div class="small muted" style="margin-top:4px">No planned BL is close to it (date, goods, quantity).</div>')
+            + (rest.length ? `<select data-billpick="${b.id}" style="margin-top:6px;max-width:340px"><option value="">Another planned BL…</option>${rest.map((m) => `<option value="${m.p.trades[0].id}">${esc(m.p.no)}, ${dLabel(m.p.date)}, ${esc(short(coName(m.p.co)))}, ${esc(m.p.trades[0].product || '')}</option>`).join('')}</select>` : '');
+          if (ui.billNew === b.id) {
+            const cap = Math.max(1, Math.round(+S.blShare || 1)), P = billProduct(b, state.groupCos.map((c) => c.id)), cos = state.groupCos.filter((c) => !services(c.id));
+            sub += `<div class="bnew"><div class="small"><b>Trades of its own.</b> The companies it goes through, in order: the first buys the goods, each sells to the next, the last sells to the overseas buyer.</div>
+              <div class="row" style="margin-top:6px">${Array.from({ length: Math.max(cap, 1) }, (_, k) => `<select id="bn-co-${k}" aria-label="Company ${k + 1}"><option value="">${k ? '(none)' : 'First company…'}</option>${cos.map((c) => `<option value="${c.id}">${k + 1}. ${esc(short(c.name))}</option>`).join('')}</select>`).join('')}</div>
+              <div class="row" style="margin-top:6px"><label class="ctl">Price per unit (AED)<input id="bn-rate" type="number" min="0" step="any" style="width:110px" placeholder="${P && +P.rate > 0 ? esc(P.rate) : 'needed'}"></label><span class="small muted">${P ? `Goods: ${esc(P.name)}${+P.rate > 0 ? `, AED ${fmt(P.rate)} per ${esc(P.unit || 'unit')} in Products & rates` : ', no rate in Products & rates'}` : 'These goods are not in the product list: type the price per unit'}</span>
+              <button class="btn pri sm" data-act="bill-make" data-bill="${b.id}">Make the trades</button><button class="btn sm" data-ui-set="billNew=">Cancel</button></div></div>`;
+          } else sub += `<div style="margin-top:6px"><button class="btn sm" data-ui-set="billNew=${b.id}">${I.plus}Trades of its own</button></div>`;
+        }
+        return `<tr><td><b>${esc(b.no)}</b>${b.containers ? `<div class="small muted">${esc(b.containers)}</div>` : ''}</td><td>${dLabel(b.date)}</td><td class="wrap small">${esc([b.vessel, b.voyage].filter(Boolean).join(' / ') || '–')}<div class="muted">${esc([b.pol, b.pod].filter(Boolean).join(' → '))}</div></td>
+          <td class="wrap small">${esc(b.shipper || '–')}<div class="muted">→ ${esc(b.consignee || '–')}</div></td><td class="wrap small">${esc(b.goods)}</td><td class="num">${fmt(b.qty)} <span class="muted small">${esc(b.unit || '')}</span></td>
+          <td class="wrap onplan">${on}${b.note ? `<div class="small muted">${esc(b.note)}</div>` : ''}</td>
+          <td class="actions bact"><button class="btn sm" data-act="bill-edit" data-bill="${b.id}">Edit</button>${tr.length ? `<button class="btn sm" data-act="bill-off" data-bill="${b.id}" title="Take this BL off its trades">Take off</button>` : ''}<button class="btn sm danger ${arm2 ? 'arm' : ''}" data-act="bill-del" data-bill="${b.id}">${arm2 ? 'Click again' : 'Delete'}</button></td></tr>`
+          + (sub ? `<tr class="bsub"><td></td><td colspan="7"><div class="small"><b>Which planned BL is it?</b> The closest by date, goods, quantity, shipper and consignee:</div>${sub}</td></tr>` : '');
+      }).join('')}</tbody></table></div>`;
+    h += '</div>';
+    // the planned BLs still waiting for a real one
+    const range = periodRange(ui.period), ids = new Set(scopeCos().map((c) => c.id));
+    const wait = blPools(range).filter((b) => !b.bill && b.trades.some((t) => ids.has(t.co)));
+    h += `<div class="card"><div class="card-head"><div><h2>Planned BLs with no real BL yet, ${periodLabel(ui.period)}</h2><p class="sub">${wait.length} BL${wait.length === 1 ? '' : 's'} the plan needs. Each is needed by the first company's purchase date; its invoices are made against it.</p></div></div>
+      ${wait.length ? `<div class="tw"><table><thead><tr><th>Planned BL</th><th>Needed by</th><th>Flow</th><th>Goods</th><th class="num">Quantity</th><th class="num">Trades</th><th>Status</th></tr></thead><tbody>
+      ${wait.map((b) => { const f = b.trades[0], dd = daysBetween(TODAY, b.date); return `<tr><td><b>${esc(b.no)}</b></td><td>${dLabel(b.date)}</td><td class="wrap small">${blFlow(b.trades)}</td><td class="small">${esc(f.product || '–')}</td><td class="num">${+f.qty ? fmt(f.qty) + ' <span class="muted small">' + esc(f.unit || '') + '</span>' : '–'}</td><td class="num">${b.trades.length}</td>
+        <td>${dd < 0 ? '<span class="badge b-bad">Overdue</span>' : dd <= 7 ? `<span class="badge b-warn">Due ${dd ? 'in ' + dd + ' day' + (dd > 1 ? 's' : '') : 'today'}</span>` : `<span class="muted small">in ${dd} days</span>`}</td></tr>`; }).join('')}</tbody></table></div>` : '<div class="empty-in">Every planned BL in this period has a real one, or there are no export (BL) trades planned.</div>'}</div>`;
+    return h;
+  }
   function viewVat() {
     const rows = vatRows(), nY = rows.filter((r) => r.vat === 'YES').length, nN = rows.filter((r) => r.vat === 'NO').length, nU = rows.length - nY - nN;
     const head = `<div class="card"><div class="card-head"><div><h2>Only VAT-registered UAE companies are allocated invoices</h2><p class="sub">A group company that is not VAT registered gets no suggested invoices, and a UAE buyer or supplier that is not VAT registered is never picked for one. HK and overseas parties are not affected. The status comes from the UAE master data; you can change it here.</p></div>
@@ -2499,6 +2695,11 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
     ui.bank = { co, lines }; render();
   }
 
+  function billOn(b, x) {
+    if (x.bill) { toast('That planned BL already has a real one.'); return; }
+    const r = assignBill(b, x), tr = billTrades(b.id); save(); render();
+    toast(`BL ${b.no} is on the plan: ${tr.map((y) => short(coName(y.co))).join(' → ')}. ` + (r.n ? `${r.n} trade${r.n > 1 ? 's' : ''} now follow${r.n > 1 ? '' : 's'} it (goods, quantity, dates from ${dLabel(b.date)}).` : '') + (r.kept ? ` ${r.kept} confirmed trade${r.kept > 1 ? 's were' : ' was'} not changed; see the flags.` : '') + (r.units ? ` Its unit (${normUnit(b.unit)}) is not the invoices' (${tr[0].unit}): quantities not changed.` : ''));
+  }
   // ================================================================ events
   document.addEventListener('click', async (e) => {
     const t = e.target.closest('[data-tab],[data-act],[data-ui-set],[data-theme-set]'); if (!t) return;
@@ -2509,6 +2710,7 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
     const act = t.dataset.act, tr = t.closest('tr');
     const inv = tr && tr.dataset.iid ? state.invPlan.find((i) => i.id === tr.dataset.iid) : null;
     if (inv && regLocked(inv) && ['reshuffle', 'unconfirm', 'del-inv', 'confirm'].includes(act)) { toast(`This invoice is in the approved register for the week of ${dLabel(inv.regWk)}. To change it, unlock that week (Weekly register).`); return; }
+    if (inv && inv.bill && act === 'reshuffle') { const b = billById(inv.bill); toast(`This trade is on the real BL ${b ? b.no : ''}: its goods, quantity and dates come from the BL. Take the BL off it first (Bills of lading).`); return; }
     const A = {
       logout() { const f = document.createElement('form'); f.method = 'post'; f.action = '/logout'; f.innerHTML = `<input type="hidden" name="_csrf" value="${esc(Store.csrf)}">`; document.body.appendChild(f); f.submit(); },
       async reload() {
@@ -2536,7 +2738,7 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
         toast(n ? `${n} invoices planned${chains ? `, ${chains} BL chains made` : ''}${lt}.` + (why.length ? ` Not planned: ${[...new Set(why)].slice(0, 2).join('; ')}${why.length > 2 ? '…' : ''}` : '') : 'Nothing to plan: targets are covered or missing (see the Projection tab).');
       },
       'confirm-simple'() { const range = periodRange(ui.period), cos = new Set(scopeCos().map((c) => c.id)); const l = state.invPlan.filter((i) => i.status === 'suggested' && cos.has(i.co) && inRange(i.date, range)); if (!arm('confirm-simple')) return; l.forEach((i) => (i.status = 'confirmed')); save(); render(); toast(`${l.length} invoices confirmed.`); },
-      'clear-simple'() { if (!arm('clear-simple')) return; const range = periodRange(ui.period), cos = new Set(scopeCos().map((c) => c.id)); state.invPlan = state.invPlan.filter((i) => !(i.status === 'suggested' && cos.has(i.co) && inRange(i.date, range))); save(); render(); },
+      'clear-simple'() { if (!arm('clear-simple')) return; const range = periodRange(ui.period), cos = new Set(scopeCos().map((c) => c.id)); state.invPlan = state.invPlan.filter((i) => !(i.status === 'suggested' && !i.bill && cos.has(i.co) && inRange(i.date, range))); save(); render(); },
       'export-simple'() { exportInvoiceBook(); },
       'export-week'() { exportInvoiceBook(ui.regWk || addDays(mondayOf(TODAY), 7)); },
       'reg-export'() { regExport(ui.regWk || regDefault(), +t.dataset.rev || 0); },
@@ -2586,9 +2788,9 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
         toast(n ? `${n} invoices suggested. Review, reshuffle, then confirm.` + (why.length ? ` Skipped ${why.length}: ${short(why[0][0].name)} – ${why[0][1].why}.` : '') : (res.length === 1 ? `Nothing suggested: ${res[0][1].why}.` : 'Nothing suggested: projections are covered or missing.'));
       },
       reshuffle() { reshuffle(inv, ui.period); save(); render(); },
-      'reshuffle-all'() { visibleSugg().forEach((i) => reshuffle(i, ui.period)); save(); render(); toast('Suggestions reshuffled.'); },
+      'reshuffle-all'() { visibleSugg().filter((i) => !i.bill).forEach((i) => reshuffle(i, ui.period)); save(); render(); toast('Suggestions reshuffled.'); },
       'confirm-all'() { const l = visibleSugg(); if (!arm('confirm-all')) return; l.forEach((i) => (i.status = 'confirmed')); save(); render(); toast(`${l.length} invoices confirmed.`); },
-      'clear-sugg'() { if (!arm('clear-sugg')) return; const ids = new Set(visibleSugg().map((i) => i.id)); state.invPlan = state.invPlan.filter((i) => !ids.has(i.id)); save(); render(); },
+      'clear-sugg'() { if (!arm('clear-sugg')) return; const ids = new Set(visibleSugg().filter((i) => !i.bill).map((i) => i.id)); state.invPlan = state.invPlan.filter((i) => !ids.has(i.id)); save(); render(); },
       confirm() { inv.status = 'confirmed'; save(); render(); },
       unconfirm() { if (state.bankSettled.some((s) => s.invId === inv.id)) { toast('This invoice has bank settlements; remove them first (Reconciliation tab).'); return; } inv.status = 'suggested'; save(); render(); },
       'del-inv'() {
@@ -2606,7 +2808,7 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
         const q = 'Q' + Math.ceil(+inv.date.slice(5, 7) / 3), r = periodRange(q), from = [inv.date, TODAY].sort()[1];
         let back = null;
         if (+inv.net > 0 && inRange(inv.date, r) && r[1] >= TODAY && allocOk(inv.co)) {
-          back = Object.assign({}, inv, { id: uid(), status: 'suggested', invNo: '', manual: false, note: '' });
+          back = Object.assign({}, inv, { id: uid(), status: 'suggested', invNo: '', manual: false, note: '' }); delete back.bill; delete back.billMade;
           state.invPlan.push(back); reshuffle(back, q);
           const later = saleDays([from, r[1]], back.co).filter((d) => d > inv.date);
           if (later.length) { back.date = weightedDay(back.co, later, r); priceInvoice(back, +inv.net || 0); schedule(back); }
@@ -2620,6 +2822,52 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
         state.invPlan.push(priceInvoice(i)); schedule(i); save(); render();
       },
       'export-inv'() { exportInvoiceBook(); },
+      'bill-save'() {
+        const g = (k) => { const e = document.getElementById('bf-' + k); return e ? e.value.trim() : ''; };
+        const d = {}; BLF.forEach(([k]) => (d[k] = g(k))); d.qty = num(d.qty); d.no = d.no.toUpperCase();
+        if (!d.no || !d.date || !d.goods || !(d.qty > 0)) { toast('BL number, date shipped on board, goods and quantity are needed.'); return; }
+        const E = ui.billEdit ? billById(ui.billEdit) : null;
+        if (state.bills.some((b) => b !== E && nkey(b.no) === nkey(d.no))) { toast(`BL ${d.no} is already in the list.`); return; }
+        let msg;
+        if (E) {
+          Object.assign(E, d, { at: TODAY, by: Store.user || '' }); ui.billEdit = '';
+          const r = billTrades(E.id).length ? followBill(E) : null;
+          msg = `BL ${E.no} saved.` + (r ? ` ${r.n} trade${r.n === 1 ? '' : 's'} on it follow${r.n === 1 ? 's' : ''} it again.` : '');
+        } else {
+          const b = Object.assign({ id: uid() }, d, { at: TODAY, by: Store.user || '' }); state.bills.push(b);
+          const m = billMatches(b)[0];
+          msg = `BL ${b.no} added.` + (m ? ` Closest planned BL: ${m.p.no} (${m.why.join(', ')}). Click "Put on ${m.p.no}" to use it.` : ' No planned BL is close to it: give it trades of its own, or pick one from the list.');
+        }
+        save(); render(); toast(msg);
+      },
+      'bill-cancel'() { ui.billEdit = ''; render(); },
+      'bill-edit'() { ui.billEdit = t.dataset.bill; render(); window.scrollTo(0, 0); },
+      'bill-assign'() {
+        const b = billById(t.dataset.bill), x = state.invPlan.find((i) => i.id === t.dataset.t); if (!b || !x) return;
+        billOn(b, x);
+      },
+      'bill-off'() {
+        const b = billById(t.dataset.bill); if (!b) return;
+        const gone = unassignBill(b); save(); render();
+        toast(`BL ${b.no} taken off its trades.` + (gone ? ` The ${gone} trade${gone > 1 ? 's' : ''} made for it ${gone > 1 ? 'were' : 'was'} removed; "Make the plan" fills the gap.` : ' They are planned trades again (with the BL\'s goods, quantity and dates).'));
+      },
+      'bill-del'() {
+        const b = billById(t.dataset.bill); if (!b || !arm('bill-del-' + b.id)) return;
+        unassignBill(b); state.bills = state.bills.filter((x) => x !== b); if (ui.billEdit === b.id) ui.billEdit = '';
+        save(); render(); toast(`BL ${b.no} deleted.`);
+      },
+      'bill-make'() {
+        const b = billById(t.dataset.bill); if (!b) return;
+        const cos = []; for (let k = 0; document.getElementById('bn-co-' + k); k++) { const v = document.getElementById('bn-co-' + k).value; if (v && !cos.includes(v)) cos.push(v); }
+        if (!cos.length) { toast('Pick the first company.'); return; }
+        const rate = num((document.getElementById('bn-rate') || {}).value), P = billProduct(b, cos);
+        if (!(rate > 0) && !(P && +P.rate > 0)) { toast(`Type the price per unit: ${P ? P.name + ' has no rate in Products & rates' : 'these goods are not in the product list'}.`); return; }
+        if (P && billQty(b, P.unit) == null) { toast(`The BL is in ${normUnit(b.unit)} and ${P.name} is priced per ${P.unit}: change the BL's unit or quantity to ${P.unit}.`); return; }
+        const r = tradesFromBill(b, cos, rate > 0 ? rate : null); ui.billNew = '';
+        const tr = billTrades(b.id), miss = [!tr[0].supplier ? `no supplier for ${short(coName(tr[0].co))}` : '', !tr[tr.length - 1].buyer ? `no overseas buyer for ${short(coName(tr[tr.length - 1].co))}` : ''].filter(Boolean);
+        save(); render();
+        toast(`${r.n} trade${r.n > 1 ? 's' : ''} made on BL ${b.no}: ${tr.map((x) => short(coName(x.co))).join(' → ')}, AED ${fmt(tr.reduce((a, x) => a + (+x.net || 0), 0))} in sales; the same amount comes off later planned invoices.` + (miss.length ? ` In the mapping: ${miss.join(', ')}; pick one in Invoice planning.` : ''));
+      },
       settle() {
         const g = (k) => tr.querySelector(`[data-st="${k}"]`).value, amount = num(g('amount')), date = g('date');
         if (!amount || !date) { toast('Enter the date and amount.'); return; }
@@ -2636,6 +2884,7 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
   document.addEventListener('change', (e) => {
     const t = e.target, tr = t.closest('tr'), d = t.dataset;
     if (d.ui) { ui[d.ui] = t.value || (d.ui === 'asOf' ? TODAY : ''); ui.bank = null; render(); return; }
+    if (d.billpick) { const b = billById(d.billpick), x = state.invPlan.find((i) => i.id === t.value); if (b && x) billOn(b, x); return; }
     if (d.bank != null) { ui.bank.lines[+d.bank].ok = t.checked; return; }
     if (d.m) { const m = state.partyMap.find((x) => x.id === tr.dataset.id); m[d.m] = d.m === 'creditDays' ? num(t.value) : t.value.trim(); if (d.m === 'region' && !m.country) m.country = t.value === 'UAE' ? 'UAE' : t.value === 'HK' ? 'Hong Kong' : ''; save(); render(); return; }
     if (d.p) { const p = state.productList.find((x) => x.id === tr.dataset.pid); p[d.p] = d.p === 'rate' ? num(t.value) : t.value; save(); return; }

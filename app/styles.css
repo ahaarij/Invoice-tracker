@@ -387,3 +387,21 @@ th small.thnote { display: block; font-weight: 400; font-size: 10.5px; color: va
 .linkbtn:hover { text-decoration: underline; }
 
 tr.sel td { background: var(--accent2); }
+
+/* Bills of lading page */
+.bform { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 10px 14px; margin-top: 12px; }
+.bform .field.wide { grid-column: span 2; }
+.bform .field input, .bform .field select { width: 100%; min-width: 0; }
+table.bills td { vertical-align: top; }
+.bmatch { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+.bmatch .bm { display: flex; gap: 8px; align-items: flex-start; font-size: 12px; }
+.bmatch .bm .btn { flex: none; }
+.bnew { margin-top: 8px; padding: 10px 12px; border-radius: 10px; background: var(--fill2); }
+.bnew select { max-width: 210px; }
+table.bills td.bact { display: flex; flex-direction: column; gap: 4px; align-items: stretch; }
+table.bills td.onplan { min-width: 260px; }
+table.bills tr.bsub td { border-top: 0; padding-top: 0; }
+table.bills tr:has(+ tr.bsub) td { border-bottom: 0; }
+table.bills td.wrap.small { max-width: 170px; }
+table.bills td.bact { width: 84px; }
+.bnew select { max-width: 180px; }
