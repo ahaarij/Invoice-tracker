@@ -1039,22 +1039,74 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
     const inG = (p) => { const V = pwords(p.name); return V.length && V.every((t) => W.has(t)); };
     const best = (L) => L.filter(inG).sort((x, y) => pwords(y.name).length - pwords(x.name).length || (y.listed ? 1 : 0) - (x.listed ? 1 : 0))[0] || null;
     const own = state.productList.filter((p) => cos.includes(p.co));
-    return own.find((p) => pk(p.name) === k) || best(own) || state.productList.find((p) => pk(p.name) === k) || null;
+    return own.find((p) => pk(p.name) === k) || best(own) || state.productList.find((p) => pk(p.name) === k) || best(state.productList) || null;
   }
   const sameGoods = (b, t) => { const P = billProduct(b, [t.co]); return P ? pk(P.name) === pk(t.product) : pk(b.goods) === pk(t.product); };
+  // goods of one category (Metals, Plastics, Chemicals ...) stand in for each other on a BL: a BL for 22 MT of aluminium
+  // can be the planned BL for 22 MT of zinc. A product's category is its own in the product list, else that of a listed
+  // product of the same name or with words of its name (only when they all agree), else a common word for the goods.
+  const CAT_WORDS = [['Metals', 'metal zinc alumin aluminum copper nickel steel iron lead tin brass bronze manganese cobalt chrome chromium titanium tungsten billet ingot cathode coil rebar ferro'],
+    ['Plastics', 'plastic hdpe ldpe lldpe polyethylene polypropylene pvc pet resin polymer granule regrind'], ['Agro', 'rice wheat sugar soybean maize corn barley palm lentil grain pulses'],
+    ['Chemicals', 'chemical acid soda acetone solvent thinner hydroxide oxide sulphate sulfate glycol'], ['Electronics', 'iphone phone mobile laptop tablet ipad television tv server processor cpu motherboard'],
+    ['E-Waste', 'e-waste ewaste electronic waste'], ['API', 'api pharmaceutical']];
+  function catOf(name, id) {
+    const p = id && state.productList.find((x) => x.id === id); if (p && p.category) return p.category;
+    const k = pk(name); if (!k) return '';
+    const q = state.productList.find((x) => x.category && pk(x.name) === k); if (q) return q.category;
+    const t = (state.prodBook.tax || {})[k]; if (t && t.cat) return t.cat;
+    const W = pwords(name).filter((w) => w.length >= 4), same = [...new Set(state.productList.filter((x) => x.category && pwords(x.name).some((w) => w.length >= 4 && W.includes(w))).map((x) => x.category))];
+    if (same.length === 1) return same[0];
+    const txt = ' ' + pwords(name).join(' ') + ' ', cats = new Set(state.productList.map((x) => x.category).filter(Boolean));
+    const hit = CAT_WORDS.find(([, w]) => w.split(' ').some((x) => txt.includes(' ' + x)));
+    return hit ? [...cats].find((c) => pk(c) === pk(hit[0])) || hit[0] : '';
+  }
+  const billCat = (b, cos) => { const P = billProduct(b, cos || []); return P ? catOf(P.name, P.id) : catOf(b.goods); };
+  // a BL whose shipper or consignee is a group company names one trade: the shipper sells to the consignee (a group
+  // shipper selling to the consignee, or a group consignee buying from an outside shipper)
+  const partyName = (v) => String(v || '').split(/[,\n]/)[0].replace(/\s+/g, ' ').trim();
+  // the group company a name typed off a BL is: the name (often followed by an address) starts with the company's, or is
+  // the start of it; not when an outside party's longer name fits it better ("Blue Sky Technology" is not "Blue Sky")
+  function groupNamed(v) {
+    const k = nkey(partyName(v)) || nkey(v); if (!k) return null;
+    const ex = state.groupCos.find((c) => nkey(c.name) === k); if (ex) return ex;
+    const fit = (n) => { const x = nkey(n); return x.length >= 6 && (k.startsWith(x) || (k.length >= 6 && x.startsWith(k))) ? x.length : 0; };
+    const g = state.groupCos.map((c) => [c, fit(c.name)]).filter((x) => x[1]).sort((a, b) => b[1] - a[1])[0]; if (!g) return null;
+    const out = state.partyMap.some((m) => m.party && !isGroup(m.party) && nkey(m.party).length > g[1] && k.startsWith(nkey(m.party)));
+    return out ? null : g[0];
+  }
+  function routeOf(b) {
+    const F = groupNamed(b.shipper), T = groupNamed(b.consignee);
+    if ((!F && !T) || (F && T && F.id === T.id)) return null;
+    return { F, T, fp: F ? '' : partyName(b.shipper), tp: T ? '' : partyName(b.consignee) };
+  }
+  const routeLabel = (r) => `${short(r.F ? r.F.name : r.fp || 'its supplier')} → ${short(r.T ? r.T.name : r.tp || 'its buyer')}`;
+  // does a BL's trades (in chain order) carry the goods from its shipper to its consignee? Two group companies: the first
+  // sells to the second. A group shipper and an outside consignee: the shipper is on it and the consignee is the last
+  // buyer (the chain's overseas buyer). An outside shipper and a group consignee: the shipper is the first supplier.
+  function routeTrade(r, L) {
+    if (!L.length) return null;
+    const A = L[0], Z = L[L.length - 1];
+    if (r.F && r.T) return L.find((t) => t.co === r.F.id && sameParty(t.buyer, r.T.name)) || null;
+    if (r.F) return (!r.tp || sameParty(Z.buyer, r.tp)) ? L.find((t) => t.co === r.F.id) || null : null;
+    return (!r.fp || sameParty(A.supplier, r.fp)) ? L.find((t) => t.co === r.T.id) || null : null;
+  }
   // the planned BLs a real one may be: close in date, same goods, same quantity, its shipper or consignee in the trades
   function billMatches(b) {
+    const r = routeOf(b), bc = billCat(b, r ? [r.F, r.T].filter(Boolean).map((c) => c.id) : []);
     return blPools(periodRange('Y')).filter((p) => !p.bill).map((p) => {
-      const f = p.trades[0], z = p.trades[p.trades.length - 1], why = []; let s = 0;
+      const f = p.trades[0], z = p.trades[p.trades.length - 1], why = []; let s = 0, goods = '';
       const dd = Math.abs(daysBetween(b.date, p.date)); if (dd > 60) return null;
+      const has = !!(r && routeTrade(r, p.trades)); if (has) { s += 60; why.push(`has the trade ${routeLabel(r)}`); }
       s += Math.max(0, 30 - dd); why.push(dd ? `${dd} day${dd > 1 ? 's' : ''} ${b.date < p.date ? 'before' : 'after'} it was needed` : 'on the day it was needed');
-      if (f.product && sameGoods(b, f)) { s += 40; why.push('same goods'); }
+      const fc = f.product ? catOf(f.product, f.productId) : '';
+      if (f.product && sameGoods(b, f)) { s += 40; goods = 'same'; why.push('same goods'); }
+      else if (bc && fc && pk(bc) === pk(fc)) { s += 32; goods = 'category'; why.push(`same category (${fc}): ${f.product} can be ${partyName(b.goods)}`); }
       else if (f.product && pwords(f.product).some((t) => t.length >= 4 && pwords(b.goods).includes(t))) { s += 12; why.push('similar goods'); }
       const q = billQty(b, f.unit);
       if (q != null && +f.qty > 0) { const r = Math.abs(q - f.qty) / f.qty; s += Math.max(0, 25 * (1 - r * 4)); why.push(r < 0.005 ? 'same quantity' : `quantity ${fmt(q)} vs ${fmt(f.qty)} ${f.unit || ''}`.trim()); }
       const names = [...p.trades.map((t) => coName(t.co)), f.supplier, z.buyer].filter(Boolean);
       [['shipper', b.shipper], ['consignee', b.consignee]].forEach(([l, v]) => { const n = v && names.find((x) => sameParty(x, v)); if (n) { s += 15; why.push(`${l} is ${short(n)}`); } });
-      return { p, s, why };
+      return { p, s, why, has, goods };
     }).filter((m) => m && m.s > 12).sort((a, b) => b.s - a.s);
   }
   // the trades of a real BL take its goods, quantity and dates (only those not confirmed, nor in an approved register).
@@ -1065,6 +1117,9 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
     const free = (t) => t.status === 'suggested' && !regLocked(t), before = g.map((t) => +t.net || 0);
     const P = billProduct(b, g.map((t) => t.co)), newGoods = !!(P && P.id !== A.productId && pk(P.name) !== pk(A.product) && g.every(free));
     if (newGoods) g.forEach((t) => Object.assign(t, { productId: P.id, product: P.name, unit: P.unit || '' }));
+    // goods the product list does not have (another of the same category): the invoices name the BL's goods
+    const odd = !P && b.goods && A.product && !sameGoods(b, A) && g.every(free);
+    if (odd) g.forEach((t) => Object.assign(t, { productId: '', product: partyName(b.goods), unit: normUnit(b.unit) || t.unit, rate: null }));
     const prod = state.productList.find((x) => x.id === A.productId);
     let qty = billQty(b, A.unit);
     if (qty != null && !A.unit && b.unit) g.forEach((t) => { if (free(t)) t.unit = normUnit(b.unit); });
@@ -1122,22 +1177,57 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
   }
   // take a real BL off its trades: trades planned by the app stay, as planned ones again; trades made from the BL go
   function unassignBill(b) {
-    let gone = 0;
-    state.invPlan = state.invPlan.filter((i) => { if (i.bill !== b.id) return true; if (i.billMade && i.status === 'suggested') { gone++; return false; } delete i.bill; if (!i.billMade) i.manual = false; return true; });
+    let gone = 0; const cos = [];
+    state.invPlan = state.invPlan.filter((i) => { if (i.bill !== b.id) return true; if (i.billMade && i.status === 'suggested') { gone++; cos.push(i.co); return false; } delete i.bill; if (!i.billMade) i.manual = false; return true; });
+    delete b.replaced;
+    if (cos.length) evenOut(b, cos);
     state.groupCos.forEach((c) => respace(c.id));
     return gone;
   }
+  // after trades are made or dropped for a BL: the companies' quarter comes back to its projection (short: planned
+  // invoices are added; over: later planned ones are trimmed), as "Make the plan" does
+  function evenOut(b, cos) {
+    const d = rollBiz(b.date); if (+d.slice(0, 4) !== +state.plannerSettings.year) return;
+    try { balancePlan(qOf(d), [...new Set(cos)]); } catch (e) { console.error('even out', e); }
+  }
+  // a BL whose shipper or consignee is a group company: put it on a planned BL that has that trade; if none has it, make
+  // the trade in place of the closest planned BL (same goods or category, near in date): that BL's planned trades go and
+  // every company concerned is brought back to its projection. Returns what was done, or null (no group company named).
+  function placeBill(b, rate0) {
+    const r = routeOf(b); if (!r) return null;
+    const M = billMatches(b), hit = M.find((m) => m.has && (m.goods || !m.p.trades[0].product));   // goods of another category are not swapped
+    if (hit) return { kind: 'put', m: hit, res: assignBill(b, hit.p.trades[0]), r };
+    const cos = [r.F, r.T].filter(Boolean).map((c) => c.id), P = billProduct(b, cos), q = P ? billQty(b, P.unit) : +b.qty > 0 ? +b.qty : null;
+    if (P && q == null) return { kind: 'units', r, P };
+    const rp = M.find((m) => m.goods && m.p.trades.every((t) => t.status === 'suggested' && !t.manual && !t.linkOf && !regLocked(t)));
+    let rate = +rate0 > 0 ? +rate0 : P && +P.rate > 0 ? +P.rate : null;
+    if (!rate && rp && q) rate = r2((+rp.p.trades[0].net || 0) / q);   // goods with no price: the planned BL's amount
+    if (!rate) return { kind: 'rate', r, cos };
+    const gone = rp ? rp.p.trades : [];
+    if (gone.length) {
+      const G = new Set(gone); state.invPlan = state.invPlan.filter((x) => !G.has(x));
+      b.replaced = { no: rp.p.no, flow: gone.map((t) => short(coName(t.co))).join(' → '), goods: gone[0].product || '', net: gone.reduce((a, t) => a + (+t.net || 0), 0) };
+    }
+    const res = tradesFromBill(b, cos, rate, r);
+    evenOut(b, [...gone.map((t) => t.co), ...cos]);
+    return { kind: 'made', rp, res, r };
+  }
+  const placedMsg = (b, x) => (x.kind === 'put' ? `BL ${b.no} is on planned BL ${x.m.p.no}, which has the trade ${routeLabel(x.r)}: ${x.res.n} trade${x.res.n === 1 ? '' : 's'} follow${x.res.n === 1 ? 's' : ''} it.`
+    : x.kind === 'made' ? `No planned BL had the trade ${routeLabel(x.r)}, so it was made on BL ${b.no}` + (x.rp ? `, in place of planned BL ${x.rp.p.no} (${b.replaced.flow}, ${b.replaced.goods})` : '') + '; the companies\' plans were evened out to their projection.'
+    : x.kind === 'units' ? `BL ${b.no}: it is in ${normUnit(b.unit)} and ${x.P.name} is priced per ${x.P.unit}; change the BL's unit to make the trade ${routeLabel(x.r)}.`
+    : `BL ${b.no}: to make the trade ${routeLabel(x.r)}, type the price per unit (the goods have no rate) under "Trades of its own".`);
   // a real BL nothing was planned for: trades of its own for the companies given, in that order (one company: one export
   // trade; more: a chain). The first buys from the BL's shipper when it is one of its suppliers, the last sells to the
   // consignee when it is one of its buyers; otherwise parties from the mapping that deal in the goods.
-  function tradesFromBill(b, cos, rate0) {
+  function tradesFromBill(b, cos, rate0, r) {
     const n = cos.length, P = billProduct(b, cos), names = cos.map(coName);
     const g = cos.map((co) => ({ id: uid(), co, channel: 'BL', status: 'suggested', invNo: '', note: '', manual: true, billMade: true, bill: b.id,
       productId: P ? P.id : '', product: P ? P.name : b.goods, unit: P ? P.unit || '' : normUnit(b.unit), qty: null, rate: null, net: 0 }));
     const onMap = (co, role, v) => { const m = v && state.partyMap.find((x) => x.co === co && x.role === role && x.party && sameParty(x.party, v)); return m ? m.party : ''; };
     const A = g[0], Z = g[n - 1];
-    A.supplier = onMap(A.co, 'S', b.shipper) || outsideParty(A.co, 'BL', 'suppliers', names, P) || '';
-    Z.buyer = onMap(Z.co, 'B', b.consignee) || outsideParty(Z.co, 'BL', 'buyers', names, P) || '';
+    // a shipper or consignee named on the BL that is not a group company is the party itself, in the mapping or not
+    A.supplier = (r && r.fp ? onMap(A.co, 'S', r.fp) || r.fp : onMap(A.co, 'S', b.shipper)) || outsideParty(A.co, 'BL', 'suppliers', names, P) || '';
+    Z.buyer = (r && r.tp ? onMap(Z.co, 'B', r.tp) || r.tp : onMap(Z.co, 'B', b.consignee)) || outsideParty(Z.co, 'BL', 'buyers', names, P) || '';
     const id = n > 1 ? uid() : null;
     g.forEach((t, k) => {
       if (k < n - 1) t.buyer = names[k + 1];
@@ -2282,7 +2372,8 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
       ${bills.map((b) => {
         const tr = billTrades(b.id), diffs = billDiffs(b), arm2 = ui.armed === 'bill-del-' + b.id;
         let on, sub = '';
-        if (tr.length) on = `<div>${blFlow(tr)}</div><div class="small muted">${tr.length} trade${tr.length > 1 ? 's' : ''}, AED ${fmt(tr.reduce((a, t) => a + (+t.net || 0), 0))} in sales ${tStatus(tr)}</div>${diffs.map((d) => `<span class="flag warn">${esc(d)}</span>`).join('')}`;
+        const rt = routeOf(b);
+        if (tr.length) on = `<div>${blFlow(tr)}</div>${b.replaced ? `<div class="small muted">In place of planned BL ${esc(b.replaced.no)} (${esc(b.replaced.flow)}, ${esc(b.replaced.goods)})</div>` : ''}${rt && !routeTrade(rt, tr) ? `<span class="flag warn">no trade ${esc(routeLabel(rt))} on it, though the BL names them</span>` : ''}<div class="small muted">${tr.length} trade${tr.length > 1 ? 's' : ''}, AED ${fmt(tr.reduce((a, t) => a + (+t.net || 0), 0))} in sales ${tStatus(tr)}</div>${diffs.map((d) => `<span class="flag warn">${esc(d)}</span>`).join('')}`;
         else {
           const M = billMatches(b), top = M.slice(0, 3), rest = M.slice(3, 40);
           on = `<span class="badge b-warn">Not on the plan</span>`;
@@ -2291,8 +2382,9 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
             + (rest.length ? `<select data-billpick="${b.id}" style="margin-top:6px;max-width:340px"><option value="">Another planned BL…</option>${rest.map((m) => `<option value="${m.p.trades[0].id}">${esc(m.p.no)}, ${dLabel(m.p.date)}, ${esc(short(coName(m.p.co)))}, ${esc(m.p.trades[0].product || '')}</option>`).join('')}</select>` : '');
           if (ui.billNew === b.id) {
             const cap = Math.max(1, Math.round(+S.blShare || 1)), P = billProduct(b, state.groupCos.map((c) => c.id)), cos = state.groupCos.filter((c) => !services(c.id));
+            const rt = routeOf(b), pre = rt ? [rt.F, rt.T].filter(Boolean).map((c) => c.id) : [];
             sub += `<div class="bnew"><div class="small"><b>Trades of its own.</b> The companies it goes through, in order: the first buys the goods, each sells to the next, the last sells to the overseas buyer.</div>
-              <div class="row" style="margin-top:6px">${Array.from({ length: Math.max(cap, 1) }, (_, k) => `<select id="bn-co-${k}" aria-label="Company ${k + 1}"><option value="">${k ? '(none)' : 'First company…'}</option>${cos.map((c) => `<option value="${c.id}">${k + 1}. ${esc(short(c.name))}</option>`).join('')}</select>`).join('')}</div>
+              <div class="row" style="margin-top:6px">${Array.from({ length: Math.max(cap, 1) }, (_, k) => `<select id="bn-co-${k}" aria-label="Company ${k + 1}"><option value="">${k ? '(none)' : 'First company…'}</option>${cos.map((c) => `<option value="${c.id}" ${pre[k] === c.id ? 'selected' : ''}>${k + 1}. ${esc(short(c.name))}</option>`).join('')}</select>`).join('')}</div>
               <div class="row" style="margin-top:6px"><label class="ctl">Price per unit (AED)<input id="bn-rate" type="number" min="0" step="any" style="width:110px" placeholder="${P && +P.rate > 0 ? esc(P.rate) : 'needed'}"></label><span class="small muted">${P ? `Goods: ${esc(P.name)}${+P.rate > 0 ? `, AED ${fmt(P.rate)} per ${esc(P.unit || 'unit')} in Products & rates` : ', no rate in Products & rates'}` : 'These goods are not in the product list: type the price per unit'}</span>
               <button class="btn pri sm" data-act="bill-make" data-bill="${b.id}">Make the trades</button><button class="btn sm" data-ui-set="billNew=">Cancel</button></div></div>`;
           } else sub += `<div style="margin-top:6px"><button class="btn sm" data-ui-set="billNew=${b.id}">${I.plus}Trades of its own</button></div>`;
@@ -2829,14 +2921,23 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
         const E = ui.billEdit ? billById(ui.billEdit) : null;
         if (state.bills.some((b) => b !== E && nkey(b.no) === nkey(d.no))) { toast(`BL ${d.no} is already in the list.`); return; }
         let msg;
+        // shipper or consignee a group company: the BL goes on the planned BL with that trade, or the trade is made
+        const place = (b, pre) => {
+          const x = placeBill(b); if (!x) return null;
+          if (x.kind === 'rate') ui.billNew = b.id;
+          return pre + ' ' + placedMsg(b, x);
+        };
         if (E) {
+          const was = { shipper: E.shipper, consignee: E.consignee };
           Object.assign(E, d, { at: TODAY, by: Store.user || '' }); ui.billEdit = '';
-          const r = billTrades(E.id).length ? followBill(E) : null;
-          msg = `BL ${E.no} saved.` + (r ? ` ${r.n} trade${r.n === 1 ? '' : 's'} on it follow${r.n === 1 ? 's' : ''} it again.` : '');
+          const tr = billTrades(E.id), r = routeOf(E), moved = nkey(was.shipper) !== nkey(E.shipper) || nkey(was.consignee) !== nkey(E.consignee);
+          if (tr.length && r && moved && !routeTrade(r, tr)) { unassignBill(E); msg = place(E, `BL ${E.no} saved; its shipper or consignee changed, so it was taken off its trades.`); }
+          else if (tr.length) { const x = followBill(E); msg = `BL ${E.no} saved. ${x.n} trade${x.n === 1 ? '' : 's'} on it follow${x.n === 1 ? 's' : ''} it again.`; }
+          else msg = place(E, `BL ${E.no} saved.`) || `BL ${E.no} saved.`;
         } else {
           const b = Object.assign({ id: uid() }, d, { at: TODAY, by: Store.user || '' }); state.bills.push(b);
-          const m = billMatches(b)[0];
-          msg = `BL ${b.no} added.` + (m ? ` Closest planned BL: ${m.p.no} (${m.why.join(', ')}). Click "Put on ${m.p.no}" to use it.` : ' No planned BL is close to it: give it trades of its own, or pick one from the list.');
+          msg = place(b, `BL ${b.no} added.`);
+          if (!msg) { const m = billMatches(b)[0]; msg = `BL ${b.no} added.` + (m ? ` Closest planned BL: ${m.p.no} (${m.why.join(', ')}). Click "Put on ${m.p.no}" to use it.` : ' No planned BL is close to it: give it trades of its own, or pick one from the list.'); }
         }
         save(); render(); toast(msg);
       },
@@ -2849,7 +2950,7 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
       'bill-off'() {
         const b = billById(t.dataset.bill); if (!b) return;
         const gone = unassignBill(b); save(); render();
-        toast(`BL ${b.no} taken off its trades.` + (gone ? ` The ${gone} trade${gone > 1 ? 's' : ''} made for it ${gone > 1 ? 'were' : 'was'} removed; "Make the plan" fills the gap.` : ' They are planned trades again (with the BL\'s goods, quantity and dates).'));
+        toast(`BL ${b.no} taken off its trades.` + (gone ? ` The ${gone} trade${gone > 1 ? 's' : ''} made for it ${gone > 1 ? 'were' : 'was'} removed and the companies' plans evened out to their projection.` : ' They are planned trades again (with the BL\'s goods, quantity and dates).'));
       },
       'bill-del'() {
         const b = billById(t.dataset.bill); if (!b || !arm('bill-del-' + b.id)) return;
@@ -2863,10 +2964,10 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
         const rate = num((document.getElementById('bn-rate') || {}).value), P = billProduct(b, cos);
         if (!(rate > 0) && !(P && +P.rate > 0)) { toast(`Type the price per unit: ${P ? P.name + ' has no rate in Products & rates' : 'these goods are not in the product list'}.`); return; }
         if (P && billQty(b, P.unit) == null) { toast(`The BL is in ${normUnit(b.unit)} and ${P.name} is priced per ${P.unit}: change the BL's unit or quantity to ${P.unit}.`); return; }
-        const r = tradesFromBill(b, cos, rate > 0 ? rate : null); ui.billNew = '';
+        const r = tradesFromBill(b, cos, rate > 0 ? rate : null, routeOf(b)); ui.billNew = ''; evenOut(b, cos);
         const tr = billTrades(b.id), miss = [!tr[0].supplier ? `no supplier for ${short(coName(tr[0].co))}` : '', !tr[tr.length - 1].buyer ? `no overseas buyer for ${short(coName(tr[tr.length - 1].co))}` : ''].filter(Boolean);
         save(); render();
-        toast(`${r.n} trade${r.n > 1 ? 's' : ''} made on BL ${b.no}: ${tr.map((x) => short(coName(x.co))).join(' → ')}, AED ${fmt(tr.reduce((a, x) => a + (+x.net || 0), 0))} in sales; the same amount comes off later planned invoices.` + (miss.length ? ` In the mapping: ${miss.join(', ')}; pick one in Invoice planning.` : ''));
+        toast(`${r.n} trade${r.n > 1 ? 's' : ''} made on BL ${b.no}: ${tr.map((x) => short(coName(x.co))).join(' → ')}, AED ${fmt(tr.reduce((a, x) => a + (+x.net || 0), 0))} in sales; the companies' plans were evened out to their projection.` + (miss.length ? ` In the mapping: ${miss.join(', ')}; pick one in Invoice planning.` : ''));
       },
       settle() {
         const g = (k) => tr.querySelector(`[data-st="${k}"]`).value, amount = num(g('amount')), date = g('date');

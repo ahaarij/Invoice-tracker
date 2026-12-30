@@ -2,6 +2,16 @@
 
 The version on screen (sidebar, under the app name) is the one in `app/version.js`. Every release is tagged `vX.Y.Z` in git.
 
+## v2.31.0 – 30 Dec 2026
+- A BL whose shipper or consignee is a group company names a trade (one group company to another, or a group company to an
+  outside buyer, or an outside supplier to a group company). On "Add BL" it goes straight onto the planned BL that has
+  that trade; when none has it, the trade is made on the BL, in place of the closest planned BL of the same goods or
+  category, and every company concerned is brought back to its projection (short: planned invoices added; over: later
+  planned ones trimmed). Taking the BL off evens the plans out again.
+- Goods of one category stand in for each other: a BL for 22 MT of aluminium can be the planned BL for 22 MT of zinc
+  (both Metals); the same for Plastics, Chemicals, Agro, Electronics, E-Waste and API. The match says so, and the
+  invoices on it take the BL's goods (goods without a rate keep the planned amount).
+
 ## v2.30.0 – 30 Dec 2026
 - Bills of lading page: real BLs are typed in as they come (BL number, date shipped on board, vessel, voyage, ports,
   shipper, consignee, goods, quantity, containers). The app suggests the planned BL each one is (close in date, same
