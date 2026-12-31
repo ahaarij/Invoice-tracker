@@ -2,6 +2,18 @@
 
 The version on screen (sidebar, under the app name) is the one in `app/version.js`. Every release is tagged `vX.Y.Z` in git.
 
+## v2.34.0 – 31 Dec 2026
+- No more tiny planned invoices (a trade bought for 929 and sold for 1,029). Keeping the plan on projection could plan
+  a small top-up as an invoice of its own, or shrink an invoice to almost nothing, mostly to keep a group company with
+  no projection near zero. Now:
+  - Smallest planned invoice: AED 100,000 by default (a setting on the "On projection" panel; a company's own minimum
+    invoice is used when higher). Less than that is never planned on its own: it goes onto another planned invoice.
+  - Goods sold in whole units round up past it (3 MT at 32,000 is 96,000: 4 MT).
+  - A trade with a group company whose side would have to shrink to almost nothing goes to an outside buyer or
+    supplier instead; a group company with no projection for the year is not picked as a buyer or supplier at all.
+  - Planned invoices already below it are put onto bigger ones (same company, kind and quarter) when the app opens;
+    BL chains and invoices a group company's side follows are made up to it, and the plan is kept on projection.
+
 ## v2.33.1 – 31 Dec 2026
 - Flow diagram: "HK to HK" showed 0 under "Group trades", since an HK to HK trade goes through one company only. It now
   shows how many there are and opens them under "All trades".

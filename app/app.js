@@ -14,7 +14,7 @@
     mix: { VAT: 50, BL: 25, HK: 25 }, leadDays: 5, cashGap: 5, hkShare: 0.3, blShare: 5, blDays: 14, chainGap: 2, chainIn: 'outside', chainV: 1, chainUnit: 85, chainStep: 5,
     // keeping the plan on projection after every change; planned invoices not confirmed missDays business days after their
     // date count as missed; a finished quarter's shortfall (or excess) is carried into the rest of the year
-    autoBal: true, missDays: 5, carry: true, autoHold: {}, planned: {},
+    autoBal: true, missDays: 5, minPlan: 100000, carry: true, autoHold: {}, planned: {},
   });
   const emptyState = () => ({
     // own key names, so data saved by the earlier tracker (companies, invoices, settings, ...) is never overwritten
@@ -123,13 +123,13 @@
     try { syncLinks(); kf = kindFixed; } catch (e) { console.error('group links', e); }
     try {
       // the plan back on projection, and the group sides of what that changed (a few rounds at most)
-      let made = { added: 0, trimmed: 0, cos: new Set() };
+      let made = { added: 0, trimmed: 0, merged: 0, cos: new Set() };
       const t0 = Date.now();
-      for (let k = 0; k < 12 && Date.now() - t0 < 4000; k++) { const r = keepOnProjection(); if (!r.changed) break; made.added += r.added; made.trimmed += r.trimmed; r.cos.forEach((c) => made.cos.add(c)); syncLinks(); }
+      for (let k = 0; k < 12 && Date.now() - t0 < 4000; k++) { const r = keepOnProjection(); if (!r.changed) break; made.merged += r.merged || 0; made.added += r.added; made.trimmed += r.trimmed; r.cos.forEach((c) => made.cos.add(c)); syncLinks(); }
       const kNote = kf ? `${kf} group-company invoice${kf > 1 ? 's' : ''} on the way to a BL export made BL invoices (no VAT). ` : '';
       if (kNote && !made.cos.size) { autoNote = kNote; setTimeout(() => { if (autoNote) toast(''); }, 0); }
       if (made.cos.size) {
-        autoNote = kNote + `Plan kept on projection: ${[made.added ? `AED ${fmt(made.added)} planned again` : '', made.trimmed ? `AED ${fmt(made.trimmed)} taken off later planned invoices` : ''].filter(Boolean).join(', ')} (${[...made.cos].map((c) => short(coName(c))).slice(0, 4).join(', ')}${made.cos.size > 4 ? ' …' : ''}).`;
+        autoNote = kNote + (made.merged ? `${made.merged} planned invoice${made.merged > 1 ? 's' : ''} below the smallest planned invoice (AED ${fmt(+state.plannerSettings.minPlan || 0)}) put onto bigger ones. ` : '') + `Plan kept on projection: ${[made.added ? `AED ${fmt(made.added)} planned again` : '', made.trimmed ? `AED ${fmt(made.trimmed)} taken off later planned invoices` : ''].filter(Boolean).join(', ')} (${[...made.cos].map((c) => short(coName(c))).slice(0, 4).join(', ')}${made.cos.size > 4 ? ' …' : ''}).`;
         setTimeout(() => { if (autoNote) toast(''); }, 0);
       }
     } catch (e) { console.error('keep on projection', e); }
@@ -735,7 +735,9 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
   function eligible(coId, ch, any) {
     const rows = state.partyMap.filter((m) => m.co === coId && m.party && (any || partyFits(coId, m.party)));
     const both = new Set(rows.filter((m) => m.role === 'B').map((m) => ekey(m.party)).filter((k) => rows.some((x) => x.role === 'S' && ekey(x.party) === k)));
-    const get = (role, regs) => [...new Map(rows.filter((m) => m.role === role && regs.includes(m.region) && !both.has(ekey(m.party)) && (m.region !== 'UAE' || vatOk(m.party) || zrParty(m.party))).map((m) => [ekey(m.party), m.party])).values()];
+    // a group company with no projection for the year is not traded with: its side of the trade would have nowhere to go
+    const idle = new Set(state.groupCos.filter((c) => c.id !== coId && !(projFor(c.id, null, 'Y') > 0)).map((c) => ekey(c.name)));
+    const get = (role, regs) => [...new Map(rows.filter((m) => m.role === role && regs.includes(m.region) && !both.has(ekey(m.party)) && !idle.has(ekey(m.party)) && (m.region !== 'UAE' || vatOk(m.party) || zrParty(m.party))).map((m) => [ekey(m.party), m.party])).values()];
     if (ch === 'VAT') return { buyers: get('B', ['UAE']), suppliers: get('S', ['UAE']) };
     if (ch === 'BL') { let b = get('B', ['Other']); b = b.concat(get('B', ['HK'])); return { buyers: b, suppliers: get('S', ['UAE']) }; }
     return { buyers: get('B', ['HK']), suppliers: get('S', ['HK']) };
@@ -850,6 +852,12 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
     inv.costNet = r2(inv.net * (1 - marginOf(inv.co)));
     inv.costVat = srow && srow.region === 'UAE' && !zrParty(inv.supplier) && !noVat ? r2(inv.costNet * state.plannerSettings.vatRate) : 0;
     inv.costGross = r2(inv.costNet + inv.costVat);
+    return inv;
+  }
+  // priced at about targetNet, never below mn: goods sold in whole units (3 MT at 32,000 = 96,000) round up past it
+  function priceMin(inv, targetNet, mn) {
+    priceInvoice(inv, Math.max(targetNet, mn || 0));
+    if (mn && +inv.rate > 0 && +inv.net < mn) { inv.qty = Math.ceil(mn / +inv.rate); priceInvoice(inv); }
     return inv;
   }
   function creditFor(coId, role, party) { const m = party ? mapRow(coId, role, party) : null; const d = m && num(m.creditDays); return d != null ? d : role === 'B' ? cset(coId).saleCredit : cset(coId).purchaseCredit; }
@@ -1348,12 +1356,14 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
   // take an amount off planned invoices (picked at random): shrink one, or drop whole ones. Never confirmed, hand-made,
   // chained or group-linked invoices.
   function takeOff(coId, L, over, gm) {
-    const linked = new Set(state.invPlan.filter((x) => x.linkOf).map((x) => x.linkOf)), mn = Math.max(minSale(coId), 1000);
+    const linked = new Set(state.invPlan.filter((x) => x.linkOf).map((x) => x.linkOf)), mn = floorFor(coId);
     const cands = L.filter((x) => x.status === 'suggested' && !x.manual && !x.chain && !x.linkOf && !x.bill && !regLocked(x) && x.date >= TODAY && !linked.has(x.id) && !linkNeeds(x, gm).length)
       .map((x) => [Math.random(), x]).sort((a, b) => a[0] - b[0]).map((x) => x[1]);
+    // one that can take it all and stay above the smallest planned invoice, if any; else whole ones go
+    const one = cands.find((x) => +x.net - over >= mn);
+    if (one) { priceMin(one, +one.net - over, mn); return; }
     for (const x of cands) {
       if (over <= 1) break;
-      if (+x.net - over >= mn) { priceInvoice(x, +x.net - over); over = 0; break; }
       over -= +x.net || 0; state.invPlan = state.invPlan.filter((y) => y !== x);
     }
   }
@@ -1407,26 +1417,44 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
   const free = (x) => x.status === 'suggested' && !x.manual && !x.bill && !regLocked(x) && x.date >= TODAY && (!x.purchaseDate || x.purchaseDate >= TODAY);
   function scaleChain(g, f) {
     g.sort((a, b) => (a.chainPos || 0) - (b.chainPos || 0));
-    g.forEach((t) => { if (+t.qty > 0 && +t.rate > 0) { t.qty = Math.max(1, Math.round(+t.qty * f)); t.net = r2(t.qty * t.rate); } else t.net = Math.round((+t.net || 0) * f); t.gross = r2(t.net + (+t.vat || 0)); });
+    g.forEach((t) => { if (+t.qty > 0 && +t.rate > 0) { t.qty = Math.max(1, f > 1 ? Math.ceil(+t.qty * f - 1e-9) : Math.round(+t.qty * f)); t.net = r2(t.qty * t.rate); } else t.net = Math.round((+t.net || 0) * f); t.gross = r2(t.net + (+t.vat || 0)); });
     g.forEach((t, k) => { if (k) t.costNet = +g[k - 1].net || 0; else { t.costNet = r2((+t.costNet || 0) * f); t.costVat = r2((+t.costVat || 0) * f); } t.costGross = r2(t.costNet + (+t.costVat || 0)); });
   }
+  // a BL chain with a trade below the smallest planned invoice is made bigger (every trade by the same share) until none is
+  function liftChain(g, by) {
+    let moved = false;
+    for (let k = 0; k < 4; k++) { const lo = Math.min(...g.map((t) => +t.net || 0)), fl = Math.max(...g.map((t) => floorFor(t.co))); if (!(lo > 0) || lo >= fl) break; scaleChain(g, (fl * (by || 1)) / lo + k * 0.02); moved = true; }
+    return moved;
+  }
   function shrinkTied(co, r, over, gm) {
-    const mn = Math.max(minSale(co), 1000);
+    const mn = floorFor(co);
     // BL chains, the biggest share first
     const C = new Map(); state.invPlan.forEach((t) => { if (t.chain) { if (!C.has(t.chain)) C.set(t.chain, []); C.get(t.chain).push(t); } });
     const mine = [...C.values()].map((g) => [g, g.find((t) => t.co === co && inRange(t.date, r))]).filter(([g, x]) => x && g.every(free)).sort((a, b) => b[1].net - a[1].net);
     for (const [g, x] of mine) {
       if (over <= onTol(co)) break;
-      const take = Math.min(over, (+x.net || 0) - mn); if (take <= 1) continue;
-      const b = +x.net; scaleChain(g, (b - take) / b); over -= b - x.net;
+      // no trade on the chain below the smallest planned invoice
+      const b = +x.net, lo = Math.min(...g.map((t) => +t.net || 0)), f = Math.max((b - over) / b, lo > 0 ? mn / lo : 1);
+      if (f >= 0.999) continue;
+      scaleChain(g, f); liftChain(g); over -= b - x.net;
     }
     // group-company sides: the other company's invoice they follow is made smaller
     const sides = state.invPlan.filter((F) => F.co === co && F.linkOf && inRange(F.date, r) && F.status === 'suggested' && !F.manual);
     for (const F of sides) {
       if (over <= onTol(co)) break;
       const M = state.invPlan.find((x) => x.id === F.linkOf); if (!M || M.chain || !free(M) || !(+M.net > 0) || !(+F.net > 0)) continue;
-      const k = +F.net / +M.net, cut = Math.min(over / k, +M.net - Math.max(minSale(M.co), 1000)); if (cut <= 1) continue;
-      priceInvoice(M, +M.net - cut); schedule(M); syncLink(F, M); over -= cut * k;
+      // making it smaller would leave a tiny invoice (or not be enough): the other company trades with an outside buyer
+      // or supplier instead, and this side goes (its own total stays the same)
+      if (over >= +F.net * 0.9 || (+M.net - over * (+M.net / +F.net)) < floorFor(M.co) * 1.1) {
+        const own = F.linkSide === 'sup' ? 'supplier' : 'buyer', alt = outsideParty(M.co, M.channel, own === 'supplier' ? 'suppliers' : 'buyers', [coName(F.co)], M.product);
+        if (alt) {
+          M[own] = alt;
+          if (own === 'supplier') { M.purchaseCredit = creditFor(M.co, 'S', alt); M.pdManual = false; M.payManual = false; } else M.creditDays = creditFor(M.co, 'B', alt);
+          priceInvoice(M); schedule(M); state.invPlan = state.invPlan.filter((x) => x !== F); over -= +F.net || 0; continue;
+        }
+      }
+      const k = +F.net / +M.net, cut = Math.min(over / k, +M.net - floorFor(M.co) * 1.1); if (cut <= 1) continue;
+      const b0 = +M.net; priceMin(M, b0 - cut, floorFor(M.co) * 1.1); schedule(M); syncLink(F, M); over -= (b0 - +M.net) * k;
     }
   }
   // one company's quarter back on its target; returns what was added and taken off
@@ -1488,6 +1516,7 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
     balancing = true;
     try {
       const gm = new Map(state.groupCos.map((c) => [ekey(c.name), c])), hold = S.autoHold || {};
+      const ms = mergeSmall(gm); if (ms.n) { res.changed = true; res.merged = ms.n; ms.cos.forEach((c) => res.cos.add(c)); }
       projGaps().filter((g) => g.alloc && (offProj(g) || mixOff(g))).forEach((g) => {
         const key = g.c.id + '|' + g.q, sig = g.per.map((x) => Math.round(x.have / 100) + ':' + Math.round(x.t / 100)).join(',');
         if (!force && balMemo.get(key) === sig) return;
@@ -1498,6 +1527,34 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
       });
     } finally { balancing = false; cqCache = null; }
     return res;
+  }
+  // planned invoices below the smallest planned invoice (made before it existed, or left by trimming) go onto the
+  // biggest other planned invoice of the same company, kind and quarter: the total stays the same
+  function mergeSmall(gm) {
+    const y = String(state.plannerSettings.year), cut = missCut(), linked = new Set(state.invPlan.filter((x) => x.linkOf).map((x) => x.linkOf)), out = { n: 0, cos: new Set() };
+    const plain = (x) => free(x) && !x.chain && !x.linkOf && !linked.has(x.id) && String(x.date || '').slice(0, 4) === y && counts(x, cut) && !linkNeeds(x, gm).length;
+    state.invPlan.filter((x) => plain(x) && (+x.net || 0) < floorFor(x.co)).forEach((x) => {
+      if (!state.invPlan.includes(x)) return;
+      const r = periodRange(qOf(x.date)), sib = state.invPlan.filter((z) => z !== x && z.co === x.co && z.channel === x.channel && inRange(z.date, r) && plain(z)).sort((a, b) => (+b.net || 0) - (+a.net || 0))[0];
+      if (!sib) return;
+      priceInvoice(sib, (+sib.net || 0) + (+x.net || 0)); schedule(sib);
+      state.invPlan = state.invPlan.filter((z) => z !== x); out.n++; out.cos.add(x.co);
+    });
+    // tied ones (a BL chain, or an invoice a group company's side follows) cannot go onto another: they are made up to
+    // the smallest planned invoice (a little over, so the sides that follow it at a lower price are above it too); the
+    // companies concerned are then trimmed back to their projection elsewhere
+    const up = (x) => { priceMin(x, floorFor(x.co) * 1.1, floorFor(x.co) * 1.1); schedule(x); };
+    const C = new Map(); state.invPlan.forEach((t) => { if (t.chain) (C.get(t.chain) || C.set(t.chain, []).get(t.chain)).push(t); });
+    C.forEach((g) => {
+      if (!g.every(free) || String(g[0].date || '').slice(0, 4) !== y || g.some((t) => t.bill)) return;
+      if (liftChain(g, 1.1)) { out.n++; g.forEach((t) => out.cos.add(t.co)); }
+    });
+    state.invPlan.filter((M) => linked.has(M.id) && !M.chain && free(M) && String(M.date || '').slice(0, 4) === y && counts(M, cut) && (+M.net || 0) < floorFor(M.co)).forEach((M) => {
+      up(M); out.n++; out.cos.add(M.co);
+      state.invPlan.filter((F) => F.linkOf === M.id).forEach((F) => { syncLink(F, M); out.cos.add(F.co); });
+    });
+    out.cos.forEach((c) => respace(c));
+    return out;
   }
   // why a quarter is still off target, in words
   function gapWhy(g) {
@@ -1613,10 +1670,10 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
     let left = delta; if (!(left > 1)) return 0;
     const cands = state.invPlan.filter((x) => x !== inv && x.co === inv.co && x.channel === inv.channel && x.status === 'suggested' && !x.manual && !x.bill && !regLocked(x) && x.date > inv.date && x.date >= TODAY)
       .map((x) => [Math.random(), x]).sort((a, b) => a[0] - b[0]).map((x) => x[1]);
-    const mn = Math.max(minSale(inv.co), 1000); let changed = 0;
+    const mn = floorFor(inv.co); let changed = 0;
     for (const x of cands) {
       if (left <= 1) break;
-      if (+x.net - left >= mn) { priceInvoice(x, +x.net - left); left = 0; changed++; break; }
+      if (+x.net - left >= mn) { priceMin(x, +x.net - left, mn); left = 0; changed++; break; }
       left -= +x.net || 0; state.invPlan = state.invPlan.filter((y) => y !== x); changed++;
     }
     respace(inv.co);
@@ -1637,6 +1694,10 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
   // minimum invoice value per company (net of VAT); sales are sized so the purchase behind them is above it too
   const minInv = (coId) => { const c = coById(coId); return c && +c.minInv > 0 ? +c.minInv : 0; };
   const minSale = (coId) => { const m = minInv(coId); return m ? m / Math.max(0.01, 1 - marginOf(coId)) : 0; };
+  // the smallest invoice the plan makes on its own (net of VAT): the company's minimum, else the plan-wide one
+  // ("Smallest planned invoice", AED 100,000). Less than that is never planned as an invoice of its own: it goes onto
+  // another planned invoice instead
+  const floorFor = (coId) => Math.max(minSale(coId), +state.plannerSettings.minPlan || 0, 1000);
   function planRange(p) { const r = periodRange(p); return [r[0] < TODAY && TODAY <= r[1] ? TODAY : r[0], r[1]]; }
   // propose invoices to close the gap between the projection and what is already raised or proposed
   function replanCompany(coId) {
@@ -1659,9 +1720,9 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
     const elAny = eligible(coId, ch, true);
     if (!el.buyers.length) return { n: 0, why: elAny.buyers.length ? `none of its ${ch === 'VAT' ? 'UAE' : ch === 'BL' ? 'overseas' : 'HK'} buyers buys its products (product list)` : `no ${ch === 'VAT' ? 'VAT-registered UAE' : ch === 'BL' ? 'overseas' : 'HK'} buyers in the mapping` };
     if (ch !== 'HK' && !el.suppliers.length) return { n: 0, why: elAny.suppliers.length ? 'none of its UAE suppliers sells its products (product list)' : 'no VAT-registered UAE suppliers in the mapping' };
-    const CS = cset(coId), avg = CS.avg[ch], sp = +CS.spread || 0, mn = minSale(coId);
+    const CS = cset(coId), avg = CS.avg[ch], sp = +CS.spread || 0, mn = floorFor(coId);
     const n = mn ? Math.min(Math.max(1, Math.round(gap / Math.max(avg, mn))), Math.floor(gap / mn)) : Math.max(1, Math.round(gap / avg));
-    if (n < 1) return { n: 0, why: `what is left (${fmt(gap)}) is below the minimum invoice` };
+    if (n < 1) return { n: 0, why: `what is left (${fmt(gap)}) is below the smallest planned invoice (${fmt(mn)})` };
     // each invoice gets the minimum, the rest is shared out at random (± size variation)
     const w = Array.from({ length: n }, () => 1 - sp + Math.random() * 2 * sp), ws = w.reduce((a, b) => a + b, 0), extra = gap - n * mn;
     const bu = useCount(coId, ch, range, 'buyer'), su = useCount(coId, ch, range, 'supplier');
@@ -2114,6 +2175,7 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
       <p class="sub">The plan is kept on projection after every change: a real BL, an invoice raised or changed by hand, one deleted, or a planned one never raised. What is missing is planned again; what is over comes off later planned invoices. Confirmed, hand-made and BL invoices, approved registers and past dates are never changed.</p></div>
       <div class="actions"><label class="ctl"><input type="checkbox" data-autobal="1" ${S.autoBal ? 'checked' : ''}> Automatically</label><button class="btn sm" data-act="keep-proj">Check now</button></div></div>
       <div class="row small" style="gap:18px;margin-top:6px"><label class="ctl">A planned invoice not confirmed <input type="number" min="0" step="1" data-s="missDays" value="${esc(S.missDays)}" style="width:56px"> business days after its date is missed: its amount is planned again</label>
+      <label class="ctl">Smallest planned invoice AED <input type="number" min="0" step="1000" data-s="minPlan" value="${esc(S.minPlan)}" style="width:96px"></label>
       <label class="ctl"><input type="checkbox" data-carry="1" ${S.carry ? 'checked' : ''}> A finished quarter's shortfall or excess carries into the rest of the year</label></div>`;
     let h = head;
     if (!G.length) return h + `<div class="small muted" style="margin-top:8px">No quarter planned yet for this period: press "Make the plan".</div></div>`;
@@ -3376,7 +3438,8 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
     const q = Math.ceil((now.getMonth() + 1) / 3); ui.period = now.getFullYear() === state.plannerSettings.year ? 'Q' + q : 'Q1';
     // planned group-company sides whose kind does not follow the goods (see linkChannel): put right once, on opening
     { const byId = new Map(state.invPlan.map((i) => [i.id, i]));
-      if (state.invPlan.some((F) => F.linkOf && byId.has(F.linkOf) && F.status === 'suggested' && !F.manual && !regLocked(F) && F.channel !== linkChannel(byId.get(F.linkOf), F.linkSide))) save(); }
+      if (state.invPlan.some((F) => F.linkOf && byId.has(F.linkOf) && F.status === 'suggested' && !F.manual && !regLocked(F) && F.channel !== linkChannel(byId.get(F.linkOf), F.linkSide))
+        || state.invPlan.some((x) => x.status === 'suggested' && !x.manual && !x.chain && !x.linkOf && !x.bill && x.date >= TODAY && (+x.net || 0) < floorFor(x.co))) save(); }
     render();
     if (Store.mode === 'server') { setInterval(() => Store.poll(), 20000); setInterval(checkVersion, 120000); }
   })();
