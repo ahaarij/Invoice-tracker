@@ -2,6 +2,20 @@
 
 The version on screen (sidebar, under the app name) is the one in `app/version.js`. Every release is tagged `vX.Y.Z` in git.
 
+## v2.35.0 – 31 Dec 2026
+- Party details tab: what each e-invoice needs about its buyer: address, city, country, TRN, TIN and Peppol ID (TRN,
+  TIN and Peppol ID for UAE parties). Typed in, or loaded from Excel: a party details sheet, or an e-invoicing
+  onboarding sheet (Name of Company, TIN, Peppol ID; any login columns in it are never read). A row is matched to a
+  group company by its TIN, then by name; a Peppol ID must be scheme:identifier. Lists who is still missing what.
+- One item name per product on every invoice, the same in every company (Copper Cathodes = COPPER CATHODE); it can be
+  set in Products & rates, also to put two names under one item.
+- Bills of lading: also notify party, place of delivery, Incoterms, HS code, gross weight and packages.
+- Invoice workbook and weekly register: an E-invoicing sheet, one row per sale invoice with the seller (TRN, TIN,
+  address), the buyer (address, city, country, TRN, TIN, Peppol ID), the item, quantity, price, VAT and total, and the
+  shipment of a BL invoice (BL number, date shipped on board, vessel, voyage, ports of loading and discharge, place of
+  delivery, Incoterms, shipper, consignee, notify party, containers, packages, weight, HS code); a last column says
+  what an invoice still misses. Item names are the same across the whole workbook and the BL request.
+
 ## v2.34.0 – 31 Dec 2026
 - No more tiny planned invoices (a trade bought for 929 and sold for 1,029). Keeping the plan on projection could plan
   a small top-up as an invoice of its own, or shrink an invoice to almost nothing, mostly to keep a group company with

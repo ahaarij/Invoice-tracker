@@ -411,3 +411,8 @@ table.bills td.bact { width: 84px; }
 .proj-card.warn h2 svg { color: var(--warn); }
 .proj-card .short { color: var(--bad); } .proj-card .over { color: var(--warn); }
 .kind .miss { color: var(--bad); font-weight: 600; }
+/* party details for e-invoicing */
+table.parties td:first-child { white-space: normal; min-width: 170px; max-width: 210px; }
+table.parties td, table.parties th { padding-left: 6px; padding-right: 6px; }
+table.parties td input { width: 100%; box-sizing: border-box; }
+table.parties td:last-child { min-width: 130px; max-width: 180px; white-space: normal; }

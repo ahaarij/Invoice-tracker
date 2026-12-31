@@ -20,6 +20,8 @@
     // own key names, so data saved by the earlier tracker (companies, invoices, settings, ...) is never overwritten
     groupCos: [], partyMap: [], productList: [], projection27: { pct: 0, cos: {} }, invPlan: [], bankSettled: [], registers: [], plannerSettings: defaultSettings(),
     vatReg: [], bankAccts: [],
+    // details e-invoices need for each party (address, city, country, TRN, TIN, Peppol ID), by party name
+    partyInfo: {},
     // product list workbook: VAT treatment of each product (tax) and the products each company deals in (deals)
     prodBook: { tax: {}, deals: {}, file: '', at: '' },
     // real bills of lading as they come in, each put on a BL the plan asked for (its trades carry bill: the BL's id)
@@ -193,6 +195,7 @@
     chart: SV('<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>'),
     doc: SV('<path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5M10 13h6M10 17h6"/>'),
     bank: SV('<path d="M3 10l9-6 9 6M5 10v8M9.5 10v8M14.5 10v8M19 10v8M3 21h18"/>'),
+    users: SV('<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.6-3.6 3.3-5.5 6.5-5.5s5.9 1.9 6.5 5.5"/><path d="M15.5 4.8a3.4 3.4 0 010 6.4M18 14.8c2 .7 3.2 2.5 3.5 5.2"/>'),
     shield: SV('<path d="M12 3l7 3v5c0 4.5-3 8.3-7 10-4-1.7-7-5.5-7-10V6l7-3z"/><path d="M9 12l2 2 4-4"/>'),
     card: SV('<rect x="3" y="5.5" width="18" height="13" rx="2.5"/><path d="M3 10h18M7 15h4"/>'),
     clock: SV('<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/>'),
@@ -482,7 +485,7 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
       head: ['Week of', 'Date', 'Company', 'Type', 'Invoice from', 'Invoice to', 'Product', 'Qty', 'Unit', 'Rate (AED)', 'Before VAT (AED)', 'VAT (AED)', 'Amount (AED)', 'Kind', 'Status', 'Invoice no', 'Trade'],
       align: ['c', 'c', '', 'c', '', '', '', 'r', 'c', 'r', 'r', 'r', 'r', '', 'c', '', ''],
       types: ['d', 'd', '', 'c', '', '', '', 'i', 'c', 'm', 'm', 'm', 'm', '', 'c', '', ''],
-      rows: lines.map((l) => [wk(l.d), l.d, coName(l.i.co), l.buy ? 'Purchase' : 'Sale', l.from, l.to, l.i.product || '', l.i.productId && l.i.qty != null ? +l.i.qty : '', l.i.productId ? l.i.unit || '' : '', l.i.productId && l.rate != null ? +l.rate : '', r2(l.net), r2(l.vat), r2(l.amt), l.basis, status(l.i), l.buy ? '' : l.i.invNo || '', l.trade]),
+      rows: lines.map((l) => [wk(l.d), l.d, coName(l.i.co), l.buy ? 'Purchase' : 'Sale', l.from, l.to, itemName(l.i.product || ''), l.i.productId && l.i.qty != null ? +l.i.qty : '', l.i.productId ? l.i.unit || '' : '', l.i.productId && l.rate != null ? +l.rate : '', r2(l.net), r2(l.vat), r2(l.amt), l.basis, status(l.i), l.buy ? '' : l.i.invNo || '', l.trade]),
       rowStyle: (k, r) => { const top = prevCo !== null && prevCo !== r[2] ? { top: ['thin', XS.NAVY] } : null; prevCo = r[2]; return top; },
       cellStyle: (c, v) => (c === 3 ? (v === 'Sale' ? { b: 1, color: XS.NAVY } : { color: XS.MUTED }) : c === 14 ? st(v) : c === 12 ? { b: 1 } : c === 2 ? { color: XS.NAVY } : c === 7 || c === 8 || c === 16 ? { color: XS.MUTED } : null),
       total: { label: 'Total, rows shown', count: 3, sum: [10, 11, 12] } });
@@ -493,9 +496,37 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
       head: ['Status', 'Company', 'Kind', 'Invoice no', 'Sale date', 'Buyer', 'Supplier', 'Product', 'Unit', 'Qty', 'Rate (AED)', 'Sale before VAT', 'Sale VAT', 'Sale amount', 'Credit days', 'Collect by', 'Purchase date', 'Purchase before VAT', 'Purchase VAT', 'Purchase amount', 'Pay by', 'Purchase kind', 'Trade'],
       align: ['c', '', '', '', 'c', '', '', '', 'c', 'r', 'r', 'r', 'r', 'r', 'r', 'c', 'c', 'r', 'r', 'r', 'c', '', ''],
       types: ['c', '', '', '', 'd', '', '', '', 'c', 'i', 'm', 'm', 'm', 'm', 'i', 'd', 'd', 'm', 'm', 'm', 'd', '', ''],
-      rows: sales.map((i) => [status(i), coName(i.co), taxOf(i), i.invNo || '', i.date, i.buyer, i.supplier || '', i.product || '', i.productId ? i.unit || '' : '', i.productId && i.qty != null ? +i.qty : '', i.productId && i.rate != null && i.rate !== '' ? +i.rate : '', r2(+i.net || 0), r2(+i.vat || 0), r2(+i.gross || 0), +i.creditDays || '', i.collectBy || '', i.purchaseDate || '', r2(+i.costNet || 0), r2(+i.costVat || 0), r2(+i.costGross || 0), i.payBy || '', i.supplier ? buyTaxOf(i) : '', kindOf(i)]),
+      rows: sales.map((i) => [status(i), coName(i.co), taxOf(i), i.invNo || '', i.date, i.buyer, i.supplier || '', itemName(i.product || ''), i.productId ? i.unit || '' : '', i.productId && i.qty != null ? +i.qty : '', i.productId && i.rate != null && i.rate !== '' ? +i.rate : '', r2(+i.net || 0), r2(+i.vat || 0), r2(+i.gross || 0), +i.creditDays || '', i.collectBy || '', i.purchaseDate || '', r2(+i.costNet || 0), r2(+i.costVat || 0), r2(+i.costGross || 0), i.payBy || '', i.supplier ? buyTaxOf(i) : '', kindOf(i)]),
       cellStyle: (c, v) => (c === 0 ? st(v) : c === 1 ? { color: XS.NAVY } : c === 13 || c === 19 ? { b: 1 } : c === 8 || c === 22 ? { color: XS.MUTED } : null),
       total: { label: 'Total, rows shown', count: 3, sum: [11, 12, 13, 17, 18, 19] } });
+
+    // ---- E-invoicing: one row per sale invoice with everything the e-invoice carries: seller and buyer details (Party
+    // details tab), the item (one name per product), amounts and tax, and the shipment of a BL invoice (its real BL when
+    // it is in, else the planned one)
+    {
+      const pool = new Map(); blPools(range).forEach((b) => b.trades.forEach((t) => pool.set(t.id, b)));
+      const ein = sales.filter((i) => inRange(i.date, range)).map((i) => {
+        const se = partyOf(coName(i.co)), bu = partyOf(i.buyer || ''), b = pool.get(i.id), R = b && b.bill, g1 = partyGaps(se), g2 = partyGaps(bu);
+        const miss = [...g2.miss.map((m) => 'buyer ' + m), ...g2.bad.map((m) => 'buyer ' + m), ...g1.miss.map((m) => 'seller ' + m), ...g1.bad.map((m) => 'seller ' + m)];
+        if (!i.buyer) miss.push('buyer'); if (i.channel === 'BL' && !R) miss.push('real BL not in yet');
+        const hasQ = i.productId && i.qty != null && i.qty !== '' && i.rate != null && i.rate !== '';
+        return [status(i), i.invNo || '', i.date, i.collectBy || '', se.name, se.trn, se.tin, [se.address, se.city].filter(Boolean).join(', '), bu.name, bu.address, bu.city, bu.country, bu.trn, bu.tin, bu.peppol,
+          itemName(i.product || ''), i.productId ? i.unit || '' : '', hasQ ? +i.qty : '', hasQ ? +i.rate : '', r2(+i.net || 0), +i.vat ? state.plannerSettings.vatRate : 0, r2(+i.vat || 0), r2(+i.gross || 0), taxOf(i), kindOf(i), 'AED',
+          b ? b.no : '', b ? (R ? 'Real BL' : `Planned, needed by ${dLabel(b.date)}`) : '', R ? R.date : '', R ? R.vessel || '' : '', R ? R.voyage || '' : '', R ? R.pol || '' : '', R ? R.pod || '' : '', R ? R.delivery || '' : '', R ? R.incoterms || '' : '',
+          R ? R.shipper || '' : '', R ? R.consignee || '' : '', R ? R.notify || '' : '', R ? R.containers || '' : '', R ? R.packages || '' : '', R && num(R.weight) != null ? num(R.weight) : '', R ? R.hs || '' : '', miss.join('; ')];
+      });
+      const nMiss = ein.filter((r) => r[r.length - 1]).length;
+      xlTable(B, 'E-invoicing', { title: 'E-invoicing data', sub: `${label}, ${span}  |  ${scope}  |  one row per sale invoice: seller, buyer, item, amounts, tax and shipment  |  ${nMiss ? `${nMiss} invoices still miss something (last column)` : 'every invoice has its details'}  |  party details: Party details tab; item names: Products & rates`, footer: `E-invoicing, ${label}`, freezeCol: 2,
+        cols: [12, 16, 13, 13, 40, 18, 13, 40, 40, 40, 16, 16, 18, 13, 22, 40, 8, 10, 14, 17, 8, 14, 17, 16, 18, 8, 16, 26, 13, 22, 12, 22, 22, 22, 11, 36, 36, 30, 22, 12, 14, 12, 50],
+        head: ['Status', 'Invoice no', 'Invoice date', 'Due date', 'Seller', 'Seller TRN', 'Seller TIN', 'Seller address', 'Buyer', 'Buyer address', 'Buyer city', 'Buyer country', 'Buyer TRN', 'Buyer TIN', 'Buyer Peppol ID',
+          'Item name', 'Unit', 'Qty', 'Unit price (AED)', 'Amount before VAT', 'VAT rate', 'VAT (AED)', 'Total (AED)', 'Tax treatment', 'Kind', 'Currency',
+          'BL no', 'BL', 'BL date (shipped on board)', 'Vessel', 'Voyage', 'Port of loading', 'Port of discharge', 'Place of delivery', 'Incoterms', 'Shipper', 'Consignee', 'Notify party', 'Containers', 'Packages', 'Gross weight (KG)', 'HS code', 'Missing for e-invoicing'],
+        align: ['c', '', 'c', 'c', '', '', '', '', '', '', '', '', '', '', '', '', 'c', 'r', 'r', 'r', 'r', 'r', 'r', '', '', 'c', '', '', 'c', '', '', '', '', '', 'c', '', '', '', '', '', 'r', '', ''],
+        types: ['c', '', 'd', 'd', '', '', '', '', '', '', '', '', '', '', '', '', 'c', 'i', 'm', 'm', 'p', 'm', 'm', '', '', 'c', '', '', 'd', '', '', '', '', '', 'c', '', '', '', '', '', 'i', '', ''],
+        rows: ein,
+        cellStyle: (c, v) => (c === 0 ? st(v) : c === 4 || c === 8 ? { color: XS.NAVY } : c === 22 ? { b: 1 } : c === 26 ? { b: 1, color: XS.NAVY } : c === 42 && v ? { color: XS.AMBER } : null),
+        total: { label: 'Total, rows shown', count: 1, sum: [19, 21, 22] } });
+    }
 
     // ---- Bills of lading
     const BLn = blNeeds(cosL, range, null), PS = state.plannerSettings;
@@ -504,7 +535,7 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
       cols: [12, 13, 40, 90, 40, 12, 9, 20],
       head: ['BL', 'Needed by', 'Taken out by', 'Flow (company: bought from, sold to)', 'Goods', 'Quantity', 'Trades', 'Cost (AED)'],
       align: ['', '', '', '', '', 'r', 'r', 'r'], types: ['', 'd', '', '', '', 'i', 'i', 'm'],
-      rows: BLn.bls.map((b) => { const f = b.trades[0]; return [b.no, b.date, coName(b.co), b.trades.map((t) => `${short(coName(t.co))}${t.invNo ? ' ' + t.invNo : ''}: bought ${t.purchaseDate || t.date} from ${short(t.supplier)}, sold ${t.date} to ${short(t.buyer)}`).join('  >  '), f.product || '', f.qty != null && f.qty !== '' ? +f.qty : '', b.trades.length, r2(b.cost)]; }),
+      rows: BLn.bls.map((b) => { const f = b.trades[0]; return [b.no, b.date, coName(b.co), b.trades.map((t) => `${short(coName(t.co))}${t.invNo ? ' ' + t.invNo : ''}: bought ${t.purchaseDate || t.date} from ${short(t.supplier)}, sold ${t.date} to ${short(t.buyer)}`).join('  >  '), itemName(f.product || ''), f.qty != null && f.qty !== '' ? +f.qty : '', b.trades.length, r2(b.cost)]; }),
       cellStyle: (c) => (c === 0 ? { b: 1, color: XS.NAVY } : c === 7 ? { b: 1 } : null),
       total: { label: 'Total', count: 1, sum: [6, 7] } });
     xlTable(B, 'BLs by company', { title: 'Bills of lading by company', sub: `${label}, ${span}  |  ${scope}  |  ${blRule}`, footer: `BLs by company, ${label}`,
@@ -600,7 +631,7 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
     flagCache = { list, byRow, byCo, use };
     return flagCache;
   }
-  const invalidate = () => { flagCache = null; dealsMemo.clear(); dealSets.clear(); cqCache = null; };
+  const invalidate = () => { flagCache = null; dealsMemo.clear(); dealSets.clear(); cqCache = null; itemMemo = null; };
 
   // ================================================================ 2. projection
   const QS = ['Q1', 'Q2', 'Q3', 'Q4'];
@@ -1772,7 +1803,7 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
 
   // ================================================================ UI state
   const ui = { week: '', openCo: '', vatFilter: 'all', bankFilter: 'group', invView: 'simple', ageSide: 'R', ageView: 'party', asOf: TODAY, tab: 'mapping', co: null, mapView: 'company', unlocked: {}, showFlags: false, projCo: null, period: 'Q1', ch: 'VAT', invCo: '', recFilter: 'open', bank: null, armed: null, showSettled: false };
-  const TABS = [['mapping', 'Buyer–supplier mapping', 'map'], ['projection', 'Projection', 'chart'], ['invoices', 'Invoice planning', 'doc'], ['bills', 'Bills of lading', 'ship'], ['recon', 'Reconciliation & credit', 'bank'], ['ageing', 'Ageing', 'clock'], ['vat', 'VAT registration', 'shield'], ['banks', 'Bank accounts', 'card']];
+  const TABS = [['mapping', 'Buyer–supplier mapping', 'map'], ['projection', 'Projection', 'chart'], ['invoices', 'Invoice planning', 'doc'], ['bills', 'Bills of lading', 'ship'], ['recon', 'Reconciliation & credit', 'bank'], ['ageing', 'Ageing', 'clock'], ['parties', 'Party details', 'users'], ['vat', 'VAT registration', 'shield'], ['banks', 'Bank accounts', 'card']];
   const arm = (key) => { if (ui.armed === key) { ui.armed = null; return true; } ui.armed = key; render(); toast('Click again to confirm.'); setTimeout(() => { if (ui.armed === key) { ui.armed = null; render(); } }, 4000); return false; };
 
   function render() {
@@ -1798,6 +1829,7 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
     else if (ui.tab === 'recon') { $('#top').innerHTML = topBar('Reconciliation & credit', true); v.innerHTML = viewRecon(); }
     else if (ui.tab === 'ageing') { $('#top').innerHTML = topBar('Ageing', 'asof'); v.innerHTML = viewAgeing(); }
     else if (ui.tab === 'vat') { $('#top').innerHTML = topBar('VAT registration'); v.innerHTML = viewVat(); }
+    else if (ui.tab === 'parties') { $('#top').innerHTML = topBar('Party details'); v.innerHTML = viewParties(); }
     else { $('#top').innerHTML = topBar('Bank accounts'); v.innerHTML = viewBanks(); }
     requestAnimationFrame(() => $$('.rings circle[data-off]').forEach((c) => (c.style.strokeDashoffset = c.dataset.off)));
     closeFilter(); tableFilters(); stickHeads();
@@ -2047,7 +2079,7 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
       return `<select data-ptax="1" title="${esc(t && t.basis ? t.basis : t ? 'Set in the app' : 'Not in the VAT rules: standard 5% assumed')}" style="width:140px;min-width:0">${[['std', 'Standard 5%'], ['zr', 'Zero rated'], ['rc', 'Reverse charge']].map(([k, l]) => `<option value="${k}" ${v === k ? 'selected' : ''}>${l}</option>`).join('')}</select>${t ? '' : '<span class="flag info">no rule</span>'}`; };
     const head = lst ? `Products this company deals in, from the product list (${esc(PB.file || 'workbook')}${PB.at ? ', ' + dLabel(PB.at) : ''}). Only these are planned, with a buyer that buys the product and a supplier that sells it.` : 'Used to build invoices (quantity × rate).';
     return `<div class="card"><div class="card-head"><div><h2>Products & rates</h2><p class="sub">${head} "Load products" takes the product list of all companies (with each product's zero rating and reverse charge), the product details of all companies, the invoice master's P&S register tab, or any list with Company, Product, Unit, Rate. Rates are AED per unit before VAT; a product without a rate is planned by amount. The VAT column applies to the product in every company.</p></div><button class="btn sm" data-act="add-prod">${I.plus}Product</button></div>
-      <div class="tw"><table><thead><tr><th>Product</th><th>Category</th><th>Unit</th><th class="num">Sale rate (AED)</th><th class="num">Bought at (AED)</th><th class="num">Typical qty</th><th>VAT in the UAE</th><th>Source</th><th></th></tr></thead><tbody>${ps.map((p) => `<tr data-pid="${p.id}" class="${lst && !p.listed ? 'muted' : ''}"><td><input data-p="name" value="${esc(p.name)}" style="min-width:260px">${lst && !p.listed ? '<span class="flag info">not in the product list, not planned</span>' : ''}</td><td class="small">${esc(p.category || '–')}</td><td><input data-p="unit" value="${esc(p.unit)}" style="width:70px;min-width:60px"></td><td><input type="number" step="0.01" data-p="rate" value="${esc(p.rate)}" placeholder="${p.listed ? 'needed' : ''}"></td><td class="num">${p.buyRate ? fmt(p.buyRate, 2) : '–'}</td><td class="num">${p.qty ? fmt(p.qty, 2) : '–'}</td><td>${vatSel(p)}</td><td class="small muted">${p.src ? esc(p.src) + (p.rateFrom === 'bought + margin' ? ', rate = bought + margin' : p.rateFrom ? ', ' + esc(p.rateFrom) : '') : 'typed in'}</td><td><button class="btn icon danger" data-act="del-prod" title="Remove product">${I.x}</button></td></tr>`).join('') || '<tr><td colspan="9" class="muted">No products yet. Invoices are suggested by amount only.</td></tr>'}</tbody></table></div></div>`;
+      <div class="tw"><table><thead><tr><th>Product</th><th title="The name every invoice uses for this product, the same in every company">Item name on invoices</th><th>Category</th><th>Unit</th><th class="num">Sale rate (AED)</th><th class="num">Bought at (AED)</th><th class="num">Typical qty</th><th>VAT in the UAE</th><th>Source</th><th></th></tr></thead><tbody>${ps.map((p) => `<tr data-pid="${p.id}" class="${lst && !p.listed ? 'muted' : ''}"><td><input data-p="name" value="${esc(p.name)}" style="min-width:260px">${lst && !p.listed ? '<span class="flag info">not in the product list, not planned</span>' : ''}</td><td><input data-item="1" value="${esc(itemName(p.name))}" style="min-width:200px" aria-label="Item name on invoices: ${esc(p.name)}"></td><td class="small">${esc(p.category || '–')}</td><td><input data-p="unit" value="${esc(p.unit)}" style="width:70px;min-width:60px"></td><td><input type="number" step="0.01" data-p="rate" value="${esc(p.rate)}" placeholder="${p.listed ? 'needed' : ''}"></td><td class="num">${p.buyRate ? fmt(p.buyRate, 2) : '–'}</td><td class="num">${p.qty ? fmt(p.qty, 2) : '–'}</td><td>${vatSel(p)}</td><td class="small muted">${p.src ? esc(p.src) + (p.rateFrom === 'bought + margin' ? ', rate = bought + margin' : p.rateFrom ? ', ' + esc(p.rateFrom) : '') : 'typed in'}</td><td><button class="btn icon danger" data-act="del-prod" title="Remove product">${I.x}</button></td></tr>`).join('') || '<tr><td colspan="10" class="muted">No products yet. Invoices are suggested by amount only.</td></tr>'}</tbody></table></div></div>`;
   }
 
 
@@ -2659,7 +2691,8 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
   const YN = (v) => (v === 'YES' ? 'Yes' : v === 'NO' ? 'No' : 'Not given');
   // ---- Bills of lading page: real BLs typed in, put on the BLs the plan asked for
   const BLF = [['no', 'BL number', 1], ['date', 'Shipped on board', 1, 'date'], ['vessel', 'Vessel'], ['voyage', 'Voyage'], ['pol', 'Port of loading'], ['pod', 'Port of discharge'],
-    ['shipper', 'Shipper', 0, '', 'wide'], ['consignee', 'Consignee', 0, '', 'wide'], ['goods', 'Goods', 1, '', 'wide'], ['qty', 'Quantity', 1, 'number'], ['unit', 'Unit'], ['containers', 'Containers'], ['note', 'Note', 0, '', 'wide']];
+    ['shipper', 'Shipper', 0, '', 'wide'], ['consignee', 'Consignee', 0, '', 'wide'], ['goods', 'Goods', 1, '', 'wide'], ['qty', 'Quantity', 1, 'number'], ['unit', 'Unit'], ['containers', 'Containers'],
+    ['notify', 'Notify party', 0, '', 'wide'], ['delivery', 'Place of delivery'], ['incoterms', 'Incoterms'], ['hs', 'HS code'], ['weight', 'Gross weight (KG)', 0, 'number'], ['packages', 'Packages'], ['note', 'Note', 0, '', 'wide']];
   const blFlow = (tr) => { const z = tr[tr.length - 1]; return [tr[0].supplier || 'no supplier', ...tr.map((t) => coName(t.co)), z.buyer || 'no buyer'].map((x) => esc(short(x))).join(' <span class="muted">→</span> '); };
   const tStatus = (tr) => (tr.every((t) => t.status === 'confirmed') ? '<span class="badge b-good">Invoiced</span>' : tr.some((t) => t.status === 'confirmed') ? '<span class="badge b-warn">Partly invoiced</span>' : '<span class="badge b-acc">Planned</span>');
   // ---- BL request (monthly, for the CEO): every BL the plan needs in a month, by product: how many BLs, the volume and
@@ -2671,7 +2704,7 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
     const bls = blPools([`${y - 1}-10-01`, `${y + 1}-03-31`]).filter((b) => inRange(b.date, range) && b.trades.some((t) => ids.has(t.co)));
     const rows = bls.map((b) => {
       const f = b.trades[0], z = b.trades[b.trades.length - 1], R = b.bill;
-      const product = R ? (billProduct(R, b.trades.map((t) => t.co)) || {}).name || R.goods : f.product || '';
+      const product = itemName(R ? (billProduct(R, b.trades.map((t) => t.co)) || {}).name || R.goods : f.product || '');
       const qty = R && +R.qty ? +R.qty : +f.qty || null, unit = R && +R.qty ? normUnit(R.unit) || R.unit : f.unit || '';
       return { b, no: b.no, real: !!R, date: b.date, product, cat: catOf(product, R ? '' : f.productId), qty, unit,
         amount: r2(+z.net || 0), cost: r2(+b.cost || 0), from: f.supplier || '', to: z.buyer || '', cos: b.trades.map((t) => short(coName(t.co))).join(' → '), trades: b.trades.length,
@@ -2753,6 +2786,88 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
       ${wait.map((b) => { const f = b.trades[0], dd = daysBetween(TODAY, b.date); return `<tr><td><b>${esc(b.no)}</b></td><td>${dLabel(b.date)}</td><td class="wrap small">${blFlow(b.trades)}</td><td class="small">${esc(f.product || '–')}</td><td class="num">${+f.qty ? fmt(f.qty) + ' <span class="muted small">' + esc(f.unit || '') + '</span>' : '–'}</td><td class="num">${b.trades.length}</td>
         <td>${dd < 0 ? '<span class="badge b-bad">Overdue</span>' : dd <= 7 ? `<span class="badge b-warn">Due ${dd ? 'in ' + dd + ' day' + (dd > 1 ? 's' : '') : 'today'}</span>` : `<span class="muted small">in ${dd} days</span>`}</td></tr>`; }).join('')}</tbody></table></div>` : '<div class="empty-in">Every planned BL in this period has a real one, or there are no export (BL) trades planned.</div>'}</div>`;
     return h;
+  }
+  // ---- one item name per product on every invoice: products of the same name (Copper Cathodes = COPPER CATHODE) share
+  // it, whichever company lists them; it can be set in Products & rates (also to put two names under one item)
+  let itemMemo = null;
+  function itemName(name) {
+    const k = pk(name); if (!k) return name || '';
+    const set = (state.prodBook.item || {})[k]; if (set) return set;
+    if (!itemMemo) {
+      itemMemo = new Map(); const n = new Map();
+      state.productList.forEach((p) => { const q = pk(p.name); if (!q) return; const m = n.get(q) || n.set(q, new Map()).get(q); m.set(p.name.trim(), (m.get(p.name.trim()) || 0) + 1); });
+      n.forEach((m, q) => itemMemo.set(q, [...m.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0][0]));
+    }
+    return itemMemo.get(k) || String(name).trim();
+  }
+  // ---- party details for e-invoicing (buyers mostly; group companies are sellers and, on group trades, buyers)
+  const PF = [['address', 'Address', 150], ['city', 'City', 80], ['country', 'Country', 80], ['trn', 'TRN', 140], ['tin', 'TIN', 108], ['peppol', 'Peppol ID', 150]];
+  function partyOf(name) {
+    const r = (state.partyInfo || {})[ekey(name)] || {}, g = state.groupCos.find((c) => ekey(c.name) === ekey(name)), m = state.partyMap.find((x) => ekey(x.party) === ekey(name));
+    const region = g ? 'UAE' : m ? m.region : '';
+    return { name, region, group: !!g, address: r.address || '', city: r.city || '', country: r.country || (g ? 'UAE' : (m && m.country) || (region === 'HK' ? 'Hong Kong' : '')), trn: r.trn || '', tin: r.tin || (g && g.tin) || '', peppol: r.peppol || '' };
+  }
+  // what an e-invoice to this party still needs (TRN, TIN and Peppol ID only for UAE parties), and numbers that look wrong
+  function partyGaps(d) {
+    const need = ['address', 'city', 'country'].concat(d.region === 'UAE' ? ['trn', 'tin', 'peppol'] : []), miss = need.filter((k) => !d[k]).map((k) => PF.find((f) => f[0] === k)[1]);
+    const bad = [];
+    if (d.region === 'UAE' && d.trn && !/^\d{15}$/.test(d.trn.replace(/\s/g, ''))) bad.push('TRN should be 15 digits');
+    if (d.region === 'UAE' && d.tin && !/^\d{10}$/.test(d.tin.replace(/\s/g, ''))) bad.push('TIN should be 10 digits');
+    return { miss, bad };
+  }
+  function partyRows() {
+    const names = new Map(), inv = new Map();
+    state.invPlan.forEach((i) => { if (i.buyer) inv.set(ekey(i.buyer), (inv.get(ekey(i.buyer)) || 0) + 1); });
+    state.groupCos.forEach((c) => names.set(ekey(c.name), c.name));
+    state.partyMap.forEach((m) => { if (m.party && m.role === 'B' && !names.has(ekey(m.party))) names.set(ekey(m.party), m.party); });
+    Object.values(state.partyInfo || {}).forEach((r) => { if (r.name && !names.has(ekey(r.name))) names.set(ekey(r.name), r.name); });
+    return [...names.values()].map((n) => { const d = partyOf(n); return Object.assign(d, partyGaps(d), { invoices: inv.get(ekey(n)) || 0 }); })
+      .sort((a, b) => (b.group ? 1 : 0) - (a.group ? 1 : 0) || b.invoices - a.invoices || a.name.localeCompare(b.name));
+  }
+  function viewParties() {
+    const rows = partyRows(), f = ui.partyFilter || 'missing', inUse = rows.filter((r) => r.invoices || r.group);
+    const nMiss = inUse.filter((r) => r.miss.length || r.bad.length).length;
+    const list = rows.filter((r) => (f === 'missing' ? (r.invoices || r.group) && (r.miss.length || r.bad.length) : f === 'group' ? r.group : f === 'used' ? r.invoices || r.group : true));
+    let h = `<div class="card"><div class="card-head"><div><h2>Party details for e-invoicing</h2><p class="sub">What each e-invoice needs about its buyer: address, city and country; for a UAE party also its TRN (15 digits), TIN (10 digits) and Peppol ID. They go into the E-invoicing sheet of the invoice workbook and the weekly register, one row per invoice. Group companies are listed too: they are the sellers, and the buyers on group trades.</p></div>
+      <div class="actions"><button class="btn pri" data-act="import-parties">${I.down}Load from Excel</button><button class="btn" data-act="export-parties">${I.up}Export</button></div></div>
+      <div class="figs"><div class="fig ${nMiss ? 'bad' : 'good'}"><div class="l">Parties invoiced, details missing</div><div class="v">${nMiss}</div><div class="n">of ${inUse.length} in the plan</div></div><div class="fig"><div class="l">Complete</div><div class="v">${inUse.length - nMiss}</div><div class="n">ready for e-invoicing</div></div></div></div>`;
+    h += `<div class="toolbar"><div class="seg">${[['missing', 'Missing details', nMiss], ['used', 'In the plan', inUse.length], ['group', 'Group companies', state.groupCos.length], ['all', 'All buyers', rows.length]].map(([k, l, n]) => `<button data-ui-set="partyFilter=${k}" class="${f === k ? 'on' : ''}">${l}<span class="cnt">${n}</span></button>`).join('')}</div></div>`;
+    h += `<div class="card"><div class="tw"><table class="parties"><thead><tr><th>Party</th><th>Region</th><th class="num">Invoices</th>${PF.map(([, l]) => `<th>${l}</th>`).join('')}<th>For e-invoicing</th></tr></thead><tbody>
+      ${list.map((r) => `<tr data-pk="${esc(r.name)}"><td><b>${esc(r.name)}</b>${r.group ? ' <span class="badge b-acc">Group</span>' : ''}</td><td class="small">${esc(r.region || '–')}</td><td class="num">${r.invoices || ''}</td>
+        ${PF.map(([k, l, w]) => `<td style="min-width:${w}px"><input data-pd="${k}" value="${esc(r[k])}" aria-label="${l}: ${esc(r.name)}" style="min-width:0" ${k === 'peppol' ? 'placeholder="scheme:identifier"' : ''}></td>`).join('')}
+        <td class="small">${r.miss.length || r.bad.length ? `${r.miss.length ? `<span class="flag warn">needs ${esc(r.miss.join(', '))}</span>` : ''}${r.bad.map((b) => `<span class="flag warn">${esc(b)}</span>`).join('')}` : `<span class="badge b-good">${I.check}Complete</span>`}</td></tr>`).join('') || `<tr><td colspan="${PF.length + 4}" class="muted">${f === 'missing' ? 'Every party in the plan has its details.' : 'Nothing to show.'}</td></tr>`}
+      </tbody></table></div></div>`;
+    return h;
+  }
+  // a party details sheet (also an e-invoicing onboarding sheet: Name of Company, TIN, Peppol ID; any login columns in it
+  // are never read). A row is matched to a group company by its TIN, else by name (names cut short or misspelt
+  // still match by TIN); a Peppol ID must look like scheme:identifier (0235:1234567890), a TIN be digits
+  async function importParties() {
+    const file = await pickFile('.xlsx,.xls,.csv'); if (!file) return;
+    const sh = await readSheets(file); let n = 0, grp = 0; const skipped = [];
+    const digits = (v) => String(v == null ? '' : v).replace(/\s/g, '');
+    const groupOf = (name, tin) => state.groupCos.find((c) => tin && digits(c.tin) === tin) || state.groupCos.find((c) => ekey(c.name) === ekey(name))
+      || state.groupCos.find((c) => { const a = nkey(c.name), b = nkey(name); return Math.min(a.length, b.length) >= 12 && (a.startsWith(b) || b.startsWith(a)); }) || null;
+    Object.values(sh).forEach((rows) => {
+      // the header row is the first with a name column and at least one detail column (a title above it is skipped)
+      const want = { name: ['party', 'name of company', 'buyer', 'customer', 'company name', 'company', 'counterparty', 'name'], address: opt(['address']), city: opt(['city']), country: opt(['country']), trn: opt(['trn', 'vat number', 'vat no', 'tax registration']), tin: opt(['tin']), peppol: opt(['peppol']) };
+      let R = rows, t = null;
+      for (let k = 0; k < 30 && R.length; k++) { t = findTable(R, want); if (!t || PF.some(([f]) => t.idx[f] >= 0)) break; R = t.body; t = null; }
+      if (!t) return;
+      t.body.forEach((r) => {
+        const raw = String(r[t.idx.name] || '').replace(/\s+/g, ' ').trim(); if (!raw) return;
+        const v = {}; PF.forEach(([f]) => { if (t.idx[f] >= 0) { const x = String(r[t.idx[f]] == null ? '' : r[t.idx[f]]).replace(/\s+/g, ' ').trim(); if (x) v[f] = x; } });
+        if (v.peppol && !/^\d{4}:[A-Za-z0-9.\-]+$/.test(v.peppol.replace(/\s/g, ''))) { skipped.push(`${raw} (Peppol ID "${v.peppol}" is not scheme:identifier)`); delete v.peppol; }
+        if (v.peppol) v.peppol = v.peppol.replace(/\s/g, '');
+        if (v.tin && !/^\d{8,15}$/.test(digits(v.tin))) delete v.tin; else if (v.tin) v.tin = digits(v.tin);
+        if (v.trn) v.trn = digits(v.trn);
+        if (!Object.keys(v).length) { if (!skipped.some((x) => x.startsWith(raw))) skipped.push(`${raw} (nothing usable)`); return; }
+        const g = groupOf(raw, v.tin), name = g ? g.name : raw, k = ekey(name), rec = state.partyInfo[k] || (state.partyInfo[k] = { name });
+        Object.assign(rec, v); n++; if (g) grp++;
+      });
+    });
+    save(); render();
+    toast(n ? `Details loaded for ${n} parties${grp ? ` (${grp} group companies)` : ''}.${skipped.length ? ' Skipped: ' + skipped.slice(0, 3).join('; ') + (skipped.length > 3 ? ` and ${skipped.length - 3} more` : '') + '.' : ''}` : 'No sheet with a party name column and Address, City, Country, TRN, TIN or Peppol ID columns found.');
   }
   function viewVat() {
     const rows = vatRows(), nY = rows.filter((r) => r.vat === 'YES').length, nN = rows.filter((r) => r.vat === 'NO').length, nU = rows.length - nY - nN;
@@ -3277,6 +3392,8 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
         toast((r.changed ? `Plan brought back to projection: ${[r.added ? `AED ${fmt(r.added)} planned` : '', r.trimmed ? `AED ${fmt(r.trimmed)} taken off later planned invoices` : ''].filter(Boolean).join(', ')}.` : 'Nothing to change.') + (off ? ` ${off} company quarter${off > 1 ? 's' : ''} still off: see why in the panel.` : ' Every company is on projection.'));
       },
       'bl-request'() { exportBlRequest(); },
+      'import-parties': () => importParties(),
+      'export-parties'() { exportXlsx('Party details for e-invoicing', [['Party details', ['Party', 'Group company', 'Region', 'Invoices in the plan', ...PF.map((f) => f[1]), 'Missing'], partyRows().map((r) => [r.name, r.group ? 'Yes' : '', r.region, r.invoices || '', ...PF.map(([k]) => r[k]), [...r.miss.map((m) => 'needs ' + m), ...r.bad].join('; ')])]]); },
       'bill-save'() {
         const g = (k) => { const e = document.getElementById('bf-' + k); return e ? e.value.trim() : ''; };
         const d = {}; BLF.forEach(([k]) => (d[k] = g(k))); d.qty = num(d.qty); d.no = d.no.toUpperCase();
@@ -3351,6 +3468,8 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
     if (d.billpick) { const b = billById(d.billpick), x = state.invPlan.find((i) => i.id === t.value); if (b && x) billOn(b, x); return; }
     if (d.bank != null) { ui.bank.lines[+d.bank].ok = t.checked; return; }
     if (d.m) { const m = state.partyMap.find((x) => x.id === tr.dataset.id); m[d.m] = d.m === 'creditDays' ? num(t.value) : t.value.trim(); if (d.m === 'region' && !m.country) m.country = t.value === 'UAE' ? 'UAE' : t.value === 'HK' ? 'Hong Kong' : ''; save(); render(); return; }
+    if (d.item) { const p = state.productList.find((x) => x.id === tr.dataset.pid); if (!p) return; const k = pk(p.name), v = t.value.replace(/\s+/g, ' ').trim(); state.prodBook.item = state.prodBook.item || {}; if (v) state.prodBook.item[k] = v; else delete state.prodBook.item[k]; itemMemo = null; save(); render(); toast(`Every invoice of ${p.name} (in every company) is named "${itemName(p.name)}".`); return; }
+    if (d.pd) { const nm = tr.dataset.pk, k = ekey(nm), r = state.partyInfo[k] || (state.partyInfo[k] = { name: nm }); r[d.pd] = t.value.replace(/\s+/g, ' ').trim(); save(); return; }
     if (d.p) { const p = state.productList.find((x) => x.id === tr.dataset.pid); p[d.p] = d.p === 'rate' ? num(t.value) : t.value; save(); return; }
     if (d.ptax) {   // VAT treatment of a product, for every company
       const p = state.productList.find((x) => x.id === tr.dataset.pid); if (!p) return;
