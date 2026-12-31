@@ -2,6 +2,12 @@
 
 The version on screen (sidebar, under the app name) is the one in `app/version.js`. Every release is tagged `vX.Y.Z` in git.
 
+## v2.35.1 – 31 Dec 2026
+- Products & rates, Load products: a list of market rates (Product, Unit, Rate, no Company column) puts each rate on
+  that product in every company that has it, where it has no rate yet or only an earlier market rate; rates from real
+  invoices are kept. Planned invoices of those goods then get a quantity at that rate, for about the same amount (a BL
+  chain keeps its amounts). Shown as "market average" in the Source column.
+
 ## v2.35.0 – 31 Dec 2026
 - Party details tab: what each e-invoice needs about its buyer: address, city, country, TRN, TIN and Peppol ID (TRN,
   TIN and Peppol ID for UAE parties). Typed in, or loaded from Excel: a party details sheet, or an e-invoicing

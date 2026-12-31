@@ -3178,7 +3178,7 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
       toast(`P&S register: ${r.rows} transactions read; ${r.products} products with rates for ${r.cos} group companies.${r.miss.size ? ' Not a group company: ' + [...r.miss].slice(0, 3).join(', ') : ''}`);
       return;
     }
-    const sh = await readSheets(file); let n = 0, miss = new Set();
+    const sh = await readSheets(file); let n = 0, miss = new Set(); const mkt = { set: 0, kept: 0, added: 0, ids: new Set(), keys: new Set() };
     // product details of all companies (seller / buyer / description of goods)
     const aliases = new Map();
     Object.values(sh).forEach((rows) => { const i = rows.findIndex((r) => /alias/i.test(String(r[0] || '')) && /standard/i.test(String(r[1] || ''))); if (i >= 0) rows.slice(i + 1).forEach((r) => { if (r[0] && r[1]) aliases.set(String(r[0]).trim().toUpperCase(), String(r[1]).trim()); }); });
@@ -3190,6 +3190,21 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
     }
     Object.values(sh).forEach((rows) => {
       const t = findTable(rows, { co: opt(['company', 'group company']), name: ['product', 'item', 'description'], cat: opt(['category']), unit: opt(['unit', 'uom']), rate: ['rate', 'price', 'unit price'] }); if (!t) return;
+      // no company column (a list of market rates): the rate goes on that product in every company that has it (same
+      // name), where it has no rate yet or only an earlier market rate; rates from real invoices are kept
+      if (t.idx.co < 0) {
+        t.body.forEach((r) => {
+          const name = String(r[t.idx.name] || '').trim(), rate = num(r[t.idx.rate]); if (!name || !(rate > 0)) return;
+          const k = pk(name), L = state.productList.filter((p) => pk(p.name) === k), unit = t.idx.unit >= 0 ? String(r[t.idx.unit] || '').trim() : '', cat = t.idx.cat >= 0 ? String(r[t.idx.cat] || '').trim() : '';
+          if (!L.length) { mkt.added++; state.productList.push({ id: uid(), co: '', name, rate, unit, category: cat, src: file.name, rateFrom: 'market average' }); return; }
+          L.forEach((p) => {
+            if (+p.rate > 0 && p.rateFrom !== 'market average') { mkt.kept++; return; }
+            Object.assign(p, { rate, rateFrom: 'market average', src: p.src || file.name }); if (unit && !p.unit) p.unit = unit; if (cat && !p.category) p.category = cat;
+            mkt.set++; mkt.ids.add(p.id); mkt.keys.add(k);
+          });
+        });
+        return;
+      }
       t.body.forEach((r) => {
         const name = String(r[t.idx.name] || '').trim(), rate = num(r[t.idx.rate]); if (!name || rate == null) return;
         let co = '';
@@ -3199,7 +3214,30 @@ ${o.filter ? `<autoFilter ref="${o.filter}"/>` : ''}${sh.merges.length ? `<merge
         if (!ex) state.productList.push(p); n++;
       });
     });
+    if (mkt.set || mkt.added || mkt.kept) {
+      const rp = repriceByRate(mkt.keys);
+      save(); render();
+      toast(`Market rates: ${mkt.set} company products got a rate${mkt.kept ? `, ${mkt.kept} kept their rate from real invoices` : ''}${mkt.added ? `, ${mkt.added} new products` : ''}. ${rp} planned invoices now have a quantity at that rate (same amounts).`);
+      return;
+    }
     save(); render(); toast(`${n} products loaded.${miss.size ? ' Company not found: ' + [...miss].slice(0, 4).join(', ') : ''}`);
+  }
+  // planned invoices of goods that just got a rate: a quantity at that rate, about the same amount (a BL chain keeps its
+  // amounts: the quantity is the first trade's, each trade's price is its amount over it)
+  function repriceByRate(keys) {
+    let n = 0; const done = new Set(), rateOf = (i) => { const p = state.productList.find((x) => x.id === i.productId); return p && +p.rate > 0 ? +p.rate : 0; };
+    state.invPlan.forEach((i) => {
+      if (done.has(i.id) || i.status !== 'suggested' || i.manual || i.bill || regLocked(i) || !keys.has(pk(i.product)) || (i.qty != null && i.qty !== '' && +i.qty > 0)) return;
+      if (i.chain) {
+        const g = state.invPlan.filter((x) => x.chain === i.chain).sort((a, b) => (a.chainPos || 0) - (b.chainPos || 0)); g.forEach((x) => done.add(x.id));
+        const r = rateOf(g[0]) || rateOf(i); if (!r || g.some((x) => x.status !== 'suggested' || x.manual)) return;
+        const q = Math.max(1, Math.round((+g[0].net || 0) / r)); g.forEach((x) => { x.qty = q; x.rate = r2((+x.net || 0) / q); }); n += g.length; return;
+      }
+      if (i.linkOf) return;   // follows its invoice (syncLinks)
+      const r = rateOf(i); if (!r) return;
+      priceInvoice(i, +i.net || 0); schedule(i); n++;
+    });
+    return n;
   }
   function vatTemplate() {
     const by = state.plannerSettings.year - 1;
