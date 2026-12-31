@@ -2,6 +2,10 @@
 
 The version on screen (sidebar, under the app name) is the one in `app/version.js`. Every release is tagged `vX.Y.Z` in git.
 
+## v2.33.1 – 31 Dec 2026
+- Flow diagram: "HK to HK" showed 0 under "Group trades", since an HK to HK trade goes through one company only. It now
+  shows how many there are and opens them under "All trades".
+
 ## v2.33.0 – 30 Dec 2026
 - The kind of an invoice goes by where the goods go. Goods that leave on a BL make every trade on their way a BL
   invoice (no VAT), also the sales between group companies in the UAE before the export: a group company's sale to
